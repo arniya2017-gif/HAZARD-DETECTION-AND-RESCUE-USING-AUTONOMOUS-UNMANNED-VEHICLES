@@ -9,6 +9,7 @@ function Navbar() {
   const handleLogout = () => {
 
     localStorage.removeItem("token");
+    localStorage.removeItem("user");
 
     navigate("/login");
   };
@@ -50,6 +51,13 @@ function Navbar() {
           View Projects
         </Link>
 
+        <Link
+          to="/robot"
+          className="text-gray-300 hover:text-cyan-400 transition"
+        >
+          Robot Control
+        </Link>
+
       </div>
 
       <div className="flex gap-3">
@@ -80,6 +88,7 @@ function Navbar() {
         )}
 
       </div>
+
     </nav>
   );
 }

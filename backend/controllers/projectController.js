@@ -92,11 +92,25 @@ const thumbnail = generateThumbnail(grid);
 
           const userId = req.user._id;
 
+// File: controllers/projectController.js
+
 const project = await Project.create({
+
   user: userId,
-  projectName: req.body.projectName,
+
+  projectName:
+    req.body.projectName,
+
   grid,
+
   thumbnail,
+
+  actualLength:
+    Number(req.body.actualLength),
+
+  actualWidth:
+    Number(req.body.actualWidth),
+
 });
 
 return res.json({
@@ -164,7 +178,93 @@ const getPath = async (req, res) => {
   }
 };
 
+// =====================================
+// Create Empty Project
+// =====================================
+
+const createProject = async (req, res) => {
+
+  try {
+
+    const {
+      projectName,
+      grid,
+      actualLength,
+      actualWidth,
+    } = req.body;
+
+
+    if (!projectName) {
+
+      return res.status(400).json({
+        success: false,
+        message: "Project name is required",
+      });
+
+    }
+
+
+    if (!grid) {
+
+      return res.status(400).json({
+        success: false,
+        message: "Grid is required",
+      });
+
+    }
+
+
+    const project = await Project.create({
+
+      user: req.user._id,
+
+      projectName,
+
+      grid,
+
+      actualLength:
+        Number(actualLength),
+
+      actualWidth:
+        Number(actualWidth),
+
+    });
+
+
+    return res.status(201).json({
+
+      success: true,
+
+      project,
+
+    });
+
+
+  } catch (err) {
+
+    console.log(
+      "Create Project Error:",
+      err
+    );
+
+    return res.status(500).json({
+
+      success: false,
+
+      message:
+        "Project creation failed",
+
+      error:
+        err.message,
+
+    });
+
+  }
+
+};
+
 module.exports = {
   uploadMap,
+  createProject,
   getPath,
 };

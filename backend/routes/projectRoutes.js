@@ -3,9 +3,9 @@ const router = express.Router();
 
 const upload = require("../middleware/upload");
 
-
 const {
   uploadMap,
+  createProject,
   getPath,
 } = require("../controllers/projectController");
 
@@ -23,6 +23,12 @@ router.post(
 router.post(
   "/get-path",
   getPath
+);
+
+router.post(
+  "/create",
+  protect,
+  createProject
 );
 
 module.exports = router;

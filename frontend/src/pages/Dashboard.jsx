@@ -1,5 +1,6 @@
 import Navbar from "../components/Navbar";
 import { Link } from "react-router-dom";
+import RobotControl from "../components/RobotControl";
 
 function Dashboard() {
   return (
@@ -76,6 +77,10 @@ function Dashboard() {
             >
               Coming Soon
             </button>
+          </div>
+
+            <div className="mt-10">
+            <RobotControl />
           </div>
 
         </div>

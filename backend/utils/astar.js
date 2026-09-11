@@ -1,108 +1,466 @@
+// =====================================================
+// A* PATHFINDING
+// =====================================================
+
 function aStar(grid, start, end) {
-  const rows = grid.length;
-  const cols = grid[0].length;
 
-  const directions = [
-    [0, 1],
-    [1, 0],
-    [0, -1],
-    [-1, 0],
-  ];
+  // ===================================================
+  // VALIDATION
+  // ===================================================
 
-  // cost from start
-  const gCost = Array.from({ length: rows }, () =>
-    Array(cols).fill(Infinity)
-  );
+  if (
+    !Array.isArray(grid) ||
+    grid.length === 0 ||
+    !Array.isArray(grid[0]) ||
+    grid[0].length === 0
+  ) {
 
-  // parent tracking
-  const parent = Array.from({ length: rows }, () =>
-    Array(cols).fill(null)
-  );
+    return {
+      path: [],
+      visited: [],
+    };
 
-  const visited = Array.from({ length: rows }, () =>
-    Array(cols).fill(false)
-  );
+  }
+
+  if (
+    !Array.isArray(start) ||
+    start.length !== 2 ||
+    !Array.isArray(end) ||
+    end.length !== 2
+  ) {
+
+    return {
+      path: [],
+      visited: [],
+    };
+
+  }
+
+  const rows =
+    grid.length;
+
+  const cols =
+    grid[0].length;
+
+  const sx =
+    Number(start[0]);
+
+  const sy =
+    Number(start[1]);
+
+  const ex =
+    Number(end[0]);
+
+  const ey =
+    Number(end[1]);
+
+  // ===================================================
+  // CHECK COORDINATES
+  // ===================================================
+
+  const isInside = (
+    row,
+    col
+  ) => {
+
+    return (
+      row >= 0 &&
+      col >= 0 &&
+      row < rows &&
+      col < cols
+    );
+
+  };
+
+  if (
+    !isInside(sx, sy) ||
+    !isInside(ex, ey)
+  ) {
+
+    return {
+      path: [],
+      visited: [],
+    };
+
+  }
+
+  // ===================================================
+  // OBSTACLE CHECK
+  // ===================================================
+
+  const isObstacle = (
+    row,
+    col
+  ) => {
+
+    if (
+      !isInside(row, col)
+    ) {
+
+      return true;
+
+    }
+
+    return (
+      Number(grid[row][col]) === 1
+    );
+
+  };
+
+  // ===================================================
+  // START / END CANNOT BE OBSTACLES
+  // ===================================================
+
+  if (
+    isObstacle(sx, sy) ||
+    isObstacle(ex, ey)
+  ) {
+
+    console.log(
+      "❌ A* start or destination is an obstacle."
+    );
+
+    return {
+      path: [],
+      visited: [],
+    };
+
+  }
+
+  // ===================================================
+  // A* DATA STRUCTURES
+  // ===================================================
+
+  const gCost =
+    Array.from(
+      { length: rows },
+      () =>
+        Array(cols).fill(Infinity)
+    );
+
+  const parent =
+    Array.from(
+      { length: rows },
+      () =>
+        Array(cols).fill(null)
+    );
+
+  const visited =
+    Array.from(
+      { length: rows },
+      () =>
+        Array(cols).fill(false)
+    );
 
   const visitedOrder = [];
 
-  // Manhattan heuristic
-  const heuristic = (a, b) => {
-    return Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]);
-  };
-
-  // open list (acts like priority queue)
   const openList = [];
 
-  const [sx, sy] = start;
-  const [ex, ey] = end;
+  // ===================================================
+  // MANHATTAN HEURISTIC
+  // ===================================================
+
+  const heuristic = (
+    row,
+    col
+  ) => {
+
+    return (
+      Math.abs(row - ex) +
+      Math.abs(col - ey)
+    );
+
+  };
+
+  // ===================================================
+  // START NODE
+  // ===================================================
 
   gCost[sx][sy] = 0;
 
   openList.push({
-    node: start,
-    fCost: heuristic(start, end),
+
+    row: sx,
+
+    col: sy,
+
+    gCost: 0,
+
+    fCost:
+      heuristic(sx, sy),
+
   });
 
-  while (openList.length > 0) {
-    // sort by lowest fCost
-    openList.sort((a, b) => a.fCost - b.fCost);
+  // ===================================================
+  // MOVEMENT DIRECTIONS
+  // ===================================================
 
-    const current = openList.shift();
-    const [x, y] = current.node;
+  const directions = [
 
-    if (visited[x][y]) continue;
+    [0, 1],   // RIGHT
 
-    visited[x][y] = true;
-    visitedOrder.push([x, y]);
+    [1, 0],   // DOWN
 
-    // goal check
-    if (x === ex && y === ey) {
+    [0, -1],  // LEFT
+
+    [-1, 0],  // UP
+
+  ];
+
+  // ===================================================
+  // A* SEARCH
+  // ===================================================
+
+  while (
+    openList.length > 0
+  ) {
+
+    // -----------------------------------------------
+    // LOWEST F-COST FIRST
+    // -----------------------------------------------
+
+    openList.sort(
+      (a, b) =>
+        a.fCost - b.fCost
+    );
+
+    const current =
+      openList.shift();
+
+    const row =
+      current.row;
+
+    const col =
+      current.col;
+
+    // -----------------------------------------------
+    // SKIP ALREADY PROCESSED NODE
+    // -----------------------------------------------
+
+    if (
+      visited[row][col]
+    ) {
+
+      continue;
+
+    }
+
+    visited[row][col] =
+      true;
+
+    visitedOrder.push([
+      row,
+      col,
+    ]);
+
+    // -----------------------------------------------
+    // DESTINATION REACHED
+    // -----------------------------------------------
+
+    if (
+      row === ex &&
+      col === ey
+    ) {
+
       const path = [];
-      let cur = end;
 
-      while (cur) {
-        path.push(cur);
-        cur = parent[cur[0]][cur[1]];
+      let currentNode = [
+        ex,
+        ey,
+      ];
+
+      while (
+        currentNode !== null
+      ) {
+
+        path.push(
+          currentNode
+        );
+
+        const parentNode =
+          parent[
+            currentNode[0]
+          ][
+            currentNode[1]
+          ];
+
+        currentNode =
+          parentNode;
+
+      }
+
+      path.reverse();
+
+      // =============================================
+      // FINAL SAFETY CHECK
+      // =============================================
+
+      const containsObstacle =
+        path.some(
+          (cell) =>
+            isObstacle(
+              Number(cell[0]),
+              Number(cell[1])
+            )
+        );
+
+      if (
+        containsObstacle
+      ) {
+
+        console.log(
+          "❌ A* generated an invalid path containing an obstacle."
+        );
+
+        return {
+          path: [],
+          visited: visitedOrder,
+        };
+
       }
 
       return {
-        path: path.reverse(),
-        visited: visitedOrder,
+        path,
+        visited:
+          visitedOrder,
       };
+
     }
 
-    for (const [dx, dy] of directions) {
-      const nx = x + dx;
-      const ny = y + dy;
+    // -----------------------------------------------
+    // EXPAND NEIGHBOURS
+    // -----------------------------------------------
+
+    for (
+      const [
+        dr,
+        dc,
+      ] of directions
+    ) {
+
+      const nextRow =
+        row + dr;
+
+      const nextCol =
+        col + dc;
+
+      // ---------------------------------------------
+      // BOUNDS
+      // ---------------------------------------------
 
       if (
-        nx >= 0 &&
-        ny >= 0 &&
-        nx < rows &&
-        ny < cols &&
-        grid[nx][ny] === 0
+        !isInside(
+          nextRow,
+          nextCol
+        )
       ) {
-        const newG = gCost[x][y] + 1;
 
-        if (newG < gCost[nx][ny]) {
-          gCost[nx][ny] = newG;
-          parent[nx][ny] = [x, y];
+        continue;
 
-          const fCost = newG + heuristic([nx, ny], end);
-
-          openList.push({
-            node: [nx, ny],
-            fCost,
-          });
-        }
       }
+
+      // ---------------------------------------------
+      // NEVER ENTER OBSTACLE
+      // ---------------------------------------------
+
+      if (
+        isObstacle(
+          nextRow,
+          nextCol
+        )
+      ) {
+
+        continue;
+
+      }
+
+      // ---------------------------------------------
+      // NEVER REPROCESS
+      // ---------------------------------------------
+
+      if (
+        visited[
+          nextRow
+        ][
+          nextCol
+        ]
+      ) {
+
+        continue;
+
+      }
+
+      // ---------------------------------------------
+      // NEW COST
+      // ---------------------------------------------
+
+      const newGCost =
+        gCost[row][col] + 1;
+
+      if (
+        newGCost <
+        gCost[nextRow][nextCol]
+      ) {
+
+        gCost[nextRow][nextCol] =
+          newGCost;
+
+        parent[nextRow][nextCol] =
+          [
+            row,
+            col,
+          ];
+
+        const fCost =
+          newGCost +
+          heuristic(
+            nextRow,
+            nextCol
+          );
+
+        openList.push({
+
+          row:
+            nextRow,
+
+          col:
+            nextCol,
+
+          gCost:
+            newGCost,
+
+          fCost:
+            fCost,
+
+        });
+
+      }
+
     }
+
   }
 
+  // ===================================================
+  // NO PATH
+  // ===================================================
+
+  console.log(
+    "❌ No valid A* rescue path found."
+  );
+
   return {
+
     path: [],
-    visited: visitedOrder,
+
+    visited:
+      visitedOrder,
+
   };
+
 }
+
+// =====================================================
+// EXPORT
+// =====================================================
 
 module.exports = aStar;

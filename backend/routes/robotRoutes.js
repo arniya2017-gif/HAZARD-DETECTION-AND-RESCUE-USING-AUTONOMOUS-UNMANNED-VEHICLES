@@ -1,0 +1,61 @@
+const express = require("express");
+const router = express.Router();
+
+const {
+  connectRobot,
+  sendCommand,
+  sendCoveragePath,
+  stopCoverage,
+  getRobotStatus,
+  reportMovement,
+  updateRobotPosition,
+  updateCoverageProgress,
+  getCoverageStatus,
+} = require("../controllers/robotController");
+
+router.get(
+  "/connect",
+  connectRobot
+);
+
+router.get(
+  "/status",
+  getRobotStatus
+);
+
+router.get(
+  "/coverage-status",
+  getCoverageStatus
+);
+
+router.post(
+  "/send-command",
+  sendCommand
+);
+
+router.post(
+  "/send-coverage",
+  sendCoveragePath
+);
+
+router.post(
+  "/stop-coverage",
+  stopCoverage
+);
+
+router.post(
+  "/coverage-progress",
+  updateCoverageProgress
+);
+
+router.post(
+  "/movement",
+  reportMovement
+);
+
+router.post(
+  "/position",
+  updateRobotPosition
+);
+
+module.exports = router;
