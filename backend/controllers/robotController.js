@@ -1,238 +1,267 @@
+
 const axios = require("axios");
 const Project = require("../models/Project");
-
-// ================================
-// Current robot status
-// ================================
-
 const robotStatus = require("../utils/robotState");
-
-// ================================
-// Coverage path generation
-// ================================
 
 const {
   generateAdaptiveCoveragePath,
 } = require("../utils/coverage");
 
-// ================================
-// Connect Robot
-// ================================
+// =====================================================
+// TWO-ROBOT HELPERS
+// =====================================================
+
+const getRobotId = (req) => {
+  const robotId =
+    req.body?.robotId ||
+    req.query?.robotId ||
+    "R1";
+
+  return ["R1", "R2"].includes(robotId)
+    ? robotId
+    : null;
+};
+
+const getRobotState = (robotId) => {
+  return robotStatus.robots[robotId];
+};
+
+const getRobotConfig = (robotId) => {
+  if (robotId === "R1") {
+    return {
+      ip:
+        process.env.ESP32_R1_IP ||
+        process.env.ESP32_IP,
+      port:
+        process.env.ESP32_R1_PORT ||
+        process.env.ESP32_PORT ||
+        80,
+    };
+  }
+
+  return {
+    ip: process.env.ESP32_R2_IP,
+    port: process.env.ESP32_R2_PORT || 80,
+  };
+};
+
+// Get a robot's position, falling back to the legacy
+// position for R1 when opening older projects.
+const getProjectRobotPosition = (project, robotId) => {
+  const position =
+    project.robotPositions?.[robotId];
+
+  if (
+    Array.isArray(position) &&
+    position.length === 2
+  ) {
+    return position.map(Number);
+  }
+
+  if (
+    robotId === "R1" &&
+    Array.isArray(project.robotPosition) &&
+    project.robotPosition.length === 2
+  ) {
+    return project.robotPosition.map(Number);
+  }
+
+  return null;
+};
+
+const getProjectRobotHeading = (project, robotId) => {
+  return (
+    project.robotHeadings?.[robotId] ||
+    (robotId === "R1"
+      ? project.robotHeading
+      : null) ||
+    "NORTH"
+  );
+};
+
+// Store each robot independently. Keep the legacy fields
+// updated for R1 so existing single-robot UI code continues
+// to work during the frontend migration.
+const saveRobotPosition = (
+  project,
+  robotId,
+  position,
+  heading
+) => {
+  const normalisedPosition = position.map(Number);
+
+  project.set(
+    `robotPositions.${robotId}`,
+    normalisedPosition
+  );
+
+  if (heading) {
+    project.set(
+      `robotHeadings.${robotId}`,
+      heading
+    );
+  }
+
+  if (robotId === "R1") {
+    project.robotPosition = normalisedPosition;
+
+    if (heading) {
+      project.robotHeading = heading;
+    }
+  }
+};
+
+// =====================================================
+// CONNECT ROBOT
+// =====================================================
 
 const connectRobot = async (req, res) => {
+  const robotId = getRobotId(req);
+
+  if (!robotId) {
+    return res.status(400).json({
+      success: false,
+      message: "robotId must be R1 or R2.",
+    });
+  }
+
+  const state = getRobotState(robotId);
+  const { ip, port } = getRobotConfig(robotId);
+
   try {
-    const robotIP = process.env.ESP32_IP;
-    const robotPort = process.env.ESP32_PORT || 80;
-
-    // ==============================
-    // Simulation Mode
-    // ==============================
-
-    if (!robotIP) {
-      robotStatus.connected = false;
-      robotStatus.mode = "Simulation";
+    if (!ip) {
+      state.connected = false;
+      state.mode = "Simulation";
 
       return res.status(200).json({
         success: true,
+        robotId,
         simulation: true,
         message:
-          "ESP32 not configured. Running in Simulation Mode.",
-        robotStatus,
+          `${robotId} has no ESP32 IP configured. Running in Simulation Mode.`,
+        robotStatus: state,
       });
     }
-
-    // ==============================
-    // Ping ESP32
-    // ==============================
 
     await axios.get(
-      `http://${robotIP}:${robotPort}/status`,
-      {
-        timeout: 10000,
-      }
+      `http://${ip}:${port}/status`,
+      { timeout: 10000 }
     );
 
-    robotStatus.connected = true;
-    robotStatus.mode = "Real Robot";
+    state.connected = true;
+    state.mode = "Real Robot";
 
     return res.status(200).json({
       success: true,
+      robotId,
       simulation: false,
       message:
-        "Connected to ESP32 successfully.",
-      robotStatus,
+        `${robotId} connected to its ESP32 successfully.`,
+      robotStatus: state,
     });
-
-  } catch (err) {
-
-    robotStatus.connected = false;
-    robotStatus.mode = "Simulation";
+  } catch (error) {
+    state.connected = false;
+    state.mode = "Simulation";
 
     return res.status(200).json({
       success: true,
+      robotId,
       simulation: true,
       message:
-        "ESP32 unreachable. Falling back to Simulation Mode.",
-      robotStatus,
+        `${robotId} ESP32 is unreachable. Falling back to Simulation Mode.`,
+      robotStatus: state,
     });
   }
 };
 
-// ================================
-// Send Single Movement Command
-// ================================
+// =====================================================
+// SEND SINGLE MOVEMENT COMMAND
+// =====================================================
 
 const sendCommand = async (req, res) => {
+  const robotId = getRobotId(req);
+
+  if (!robotId) {
+    return res.status(400).json({
+      success: false,
+      message: "robotId must be R1 or R2.",
+    });
+  }
+
+  const { command } = req.body;
+
+  const validCommands = [
+    "FORWARD",
+    "BACKWARD",
+    "LEFT",
+    "RIGHT",
+    "STOP",
+  ];
+
+  if (!validCommands.includes(command)) {
+    return res.status(400).json({
+      success: false,
+      message: "A valid movement command is required.",
+    });
+  }
+
+  const state = getRobotState(robotId);
+  const { ip, port } = getRobotConfig(robotId);
+
+  state.lastCommand = command;
+
+  console.log(
+    `Robot ${robotId} | Command: ${command} | Mode: ${state.mode}`
+  );
 
   try {
-
-    const { command } = req.body;
-
-    if (!command) {
-
-      return res.status(400).json({
-        success: false,
-        message: "Command is required.",
-      });
-
-    }
-
-    robotStatus.lastCommand = command;
-
-    // ==============================
-    // TERMINAL LOG
-    // ==============================
-
-    console.log(
-      "\n========================================"
-    );
-
-    console.log(
-      "🤖 Robot Command Received"
-    );
-
-    console.log(
-      "Command :",
-      command
-    );
-
-    console.log(
-      "Mode    :",
-      robotStatus.mode
-    );
-
-    console.log(
-      "Time    :",
-      new Date().toLocaleTimeString()
-    );
-
-    console.log(
-      "========================================\n"
-    );
-
-    const robotIP = process.env.ESP32_IP;
-    const robotPort =
-      process.env.ESP32_PORT || 80;
-
-    // ==============================
-    // Simulation Mode
-    // ==============================
-
-    if (!robotIP) {
-
-      console.log(
-        "Running in Simulation Mode...\n"
-      );
+    if (!ip || !state.connected) {
+      state.mode = "Simulation";
 
       return res.status(200).json({
-
         success: true,
-
+        robotId,
         simulation: true,
-
         message:
-          `Simulation: ${command} executed.`,
-
-        robotStatus,
-
+          `${robotId}: Simulation executed ${command}.`,
+        robotStatus: state,
       });
-
     }
 
-    // ==============================
-    // Real Robot Mode
-    // ==============================
-
-    console.log(
-      `Sending command to ESP32 (${robotIP})...`
-    );
-
     await axios.post(
-
-      `http://${robotIP}:${robotPort}/command`,
-
-      {
-        command,
-      },
-
-      {
-        timeout: 10000,
-      }
-
-    );
-
-    console.log(
-      "Command sent successfully.\n"
+      `http://${ip}:${port}/command`,
+      { command },
+      { timeout: 10000 }
     );
 
     return res.status(200).json({
-
       success: true,
-
+      robotId,
       simulation: false,
-
-      message:
-        `Robot executed ${command}.`,
-
-      robotStatus,
-
+      message: `${robotId} executed ${command}.`,
+      robotStatus: state,
     });
-
-  } catch (err) {
-
-    console.log(
-      "Robot Communication Error:"
+  } catch (error) {
+    console.error(
+      `Robot ${robotId} communication error:`,
+      error.message
     );
 
-    console.log(
-      err.message
-    );
+    state.connected = false;
+    state.mode = "Simulation";
 
     return res.status(500).json({
-
       success: false,
-
+      robotId,
       message:
-        "Failed to send command.",
-
+        `Failed to send the command to ${robotId}.`,
+      error: error.message,
     });
-
   }
-
 };
 
 // =====================================================
-// CHECK WHETHER A CELL IS AN OBSTACLE
-// =====================================================
-//
-// We check BOTH:
-//
-// 1. project.grid
-// 2. project.obstacles
-//
-// This prevents an old obstacle from being ignored if
-// the obstacle list and grid ever become temporarily
-// out of sync.
+// CHECK WHETHER A CELL IS BLOCKED
 // =====================================================
 
 const isCoverageCellBlocked = (
@@ -240,184 +269,149 @@ const isCoverageCellBlocked = (
   row,
   col
 ) => {
-
-  // -----------------------------------------------
-  // Grid check
-  // -----------------------------------------------
-
   if (
     project.grid &&
     project.grid[row] &&
     Number(project.grid[row][col]) === 1
   ) {
-
     return true;
-
   }
 
-  // -----------------------------------------------
-  // Obstacles array check
-  // -----------------------------------------------
-
-  if (
-    Array.isArray(project.obstacles)
-  ) {
-
-    const obstacleExists =
-      project.obstacles.some(
-        (obstacle) =>
-          Array.isArray(obstacle) &&
-          obstacle.length === 2 &&
-          Number(obstacle[0]) === row &&
-          Number(obstacle[1]) === col
-      );
-
-    if (obstacleExists) {
-
-      return true;
-
-    }
-
+  if (Array.isArray(project.obstacles)) {
+    return project.obstacles.some(
+      (obstacle) =>
+        Array.isArray(obstacle) &&
+        obstacle.length === 2 &&
+        Number(obstacle[0]) === row &&
+        Number(obstacle[1]) === col
+    );
   }
 
   return false;
-
 };
 
 // =====================================================
 // SIMULATE COVERAGE MOVEMENT
 // =====================================================
 
+
 const simulateCoverageMovement = async (
-  projectId
+  projectId,
+  robotId,
+  runId
 ) => {
+  const state = getRobotState(robotId);
 
   try {
-
-    // ==============================================
-    // PREVENT DUPLICATE SIMULATION TIMERS
-    // ==============================================
-
-    if (robotStatus.coverageTimer) {
-
-      clearInterval(
-        robotStatus.coverageTimer
-      );
-
+    if (state.coverageTimer) {
+      clearInterval(state.coverageTimer);
+      state.coverageTimer = null;
     }
 
-    robotStatus.coverageTimer =
-      setInterval(async () => {
+    if (state.coverageRunId !== runId) {
+      return;
+    }
 
-        // ============================================
-        // STOP IF COVERAGE IS NO LONGER RUNNING
-        // ============================================
+    const initialProject = await Project.findById(projectId);
 
+    if (
+      !initialProject ||
+      state.coverageRunId !== runId ||
+      !state.coverageRunning
+    ) {
+      return;
+    }
+
+    state.coverageTimer = setInterval(async () => {
+      try {
         if (
-          !robotStatus.coverageRunning
+          state.coverageRunId !== runId ||
+          !state.coverageRunning
         ) {
-
-          clearInterval(
-            robotStatus.coverageTimer
-          );
-
-          robotStatus.coverageTimer =
-            null;
-
+          if (state.coverageTimer) {
+            clearInterval(state.coverageTimer);
+            state.coverageTimer = null;
+          }
           return;
-
         }
 
-        // ============================================
-        // CHECK WHETHER PATH IS FINISHED
-        // ============================================
+        // -----------------------------------------------
+        // CURRENT PATH COMPLETED — CHECK HARP TAKEOVER
+        // -----------------------------------------------
 
         if (
-          robotStatus.coverageCurrentIndex >=
-          robotStatus.coveragePath.length
+          state.coverageCurrentIndex >=
+          state.coveragePath.length
         ) {
+          if (state.coverageTimer) {
+            clearInterval(state.coverageTimer);
+            state.coverageTimer = null;
+          }
 
-          clearInterval(
-            robotStatus.coverageTimer
+          state.coverageRunning = false;
+          state.coveragePaused = false;
+          state.lastCommand = "STOP";
+
+          const takeoverStarted = await replanHarpTakeover(
+            projectId,
+            robotId
           );
 
-          robotStatus.coverageTimer =
-            null;
+          if (takeoverStarted) {
+            return;
+          }
 
-          robotStatus.coverageProgress =
-            100;
+          // Do not overwrite a newer run started while
+          // the takeover planner was working.
+          if (state.coverageRunId !== runId) {
+            return;
+          }
 
-          robotStatus.coverageRunning =
-            false;
-
-          robotStatus.coveragePaused =
-            false;
-
-          robotStatus.lastCommand =
-            "STOP";
+          state.coverageProgress = 100;
 
           console.log(
-            "✅ Simulated coverage completed."
+            `${robotId}: Simulated coverage completed.`
           );
-
           return;
-
         }
 
-        // ============================================
-        // GET NEXT POSITION
-        // ============================================
-
         const nextPosition =
-          robotStatus.coveragePath[
-            robotStatus.coverageCurrentIndex
-          ];
+          state.coveragePath[state.coverageCurrentIndex];
 
         if (
           !Array.isArray(nextPosition) ||
           nextPosition.length !== 2
         ) {
-
-          robotStatus.coverageCurrentIndex++;
-
+          state.coverageCurrentIndex++;
           return;
-
         }
 
-        // ============================================
-        // FIND PROJECT
-        // ============================================
+        const project = await Project.findById(projectId);
 
-        const project =
-          await Project.findById(
-            projectId
-          );
-
-        if (!project) {
-
-          clearInterval(
-            robotStatus.coverageTimer
-          );
-
-          robotStatus.coverageTimer =
-            null;
-
-          robotStatus.coverageRunning =
-            false;
-
+        // A stop, restart, or takeover may happen during
+        // the database request.
+        if (
+          state.coverageRunId !== runId ||
+          !state.coverageRunning
+        ) {
           return;
-
         }
 
-        // ============================================
-        // CHECK NEXT CELL BOUNDS
-        // ============================================
+        if (!project || !Array.isArray(project.grid) ||
+            !project.grid.length) {
+          if (state.coverageTimer) {
+            clearInterval(state.coverageTimer);
+            state.coverageTimer = null;
+          }
 
-        const row =
-          Number(nextPosition[0]);
+          state.coverageRunning = false;
+          state.coveragePaused = true;
+          state.lastCommand = "STOP";
+          return;
+        }
 
-        const col =
-          Number(nextPosition[1]);
+        const row = Number(nextPosition[0]);
+        const col = Number(nextPosition[1]);
 
         if (
           !Number.isInteger(row) ||
@@ -427,1348 +421,905 @@ const simulateCoverageMovement = async (
           row >= project.grid.length ||
           col >= project.grid[0].length
         ) {
-
           console.log(
-            "⚠️ Coverage reached map boundary."
+            `${robotId}: Coverage reached map boundary.`
           );
 
-          robotStatus.coverageCurrentIndex++;
-
+          state.coverageCurrentIndex++;
           return;
-
         }
 
-        // ============================================
-        // AUTHORITATIVE OBSTACLE CHECK
-        // ============================================
+        // -----------------------------------------------
+        // ADAPTIVE OBSTACLE CHECK
+        // -----------------------------------------------
 
-        if (
-          isCoverageCellBlocked(
-            project,
-            row,
-            col
-          )
-        ) {
-
+        if (isCoverageCellBlocked(project, row, col)) {
           console.log(
-            `🛑 Coverage path blocked at [${row}, ${col}]`
+            `${robotId}: Coverage path blocked at [${row}, ${col}]`
           );
-
-          console.log(
-            "🔄 Generating a new adaptive path..."
-          );
-
-          // ==========================================
-          // CURRENT ROBOT POSITION
-          // ==========================================
 
           const currentPosition =
-            Array.isArray(
-              robotStatus.coverageCurrentPosition
-            ) &&
-            robotStatus.coverageCurrentPosition.length === 2
-              ? robotStatus.coverageCurrentPosition
-              : project.robotPosition;
+            Array.isArray(state.coverageCurrentPosition) &&
+            state.coverageCurrentPosition.length === 2
+              ? state.coverageCurrentPosition
+              : getProjectRobotPosition(project, robotId);
 
-          // ==========================================
-// GENERATE NEW PATH
-// ==========================================
-//
-// The obstacle may exist in project.obstacles even
-// when project.grid has not been updated yet.
-//
-// Therefore we create a temporary adaptive grid that
-// combines BOTH sources:
-//
-// 1. project.grid
-// 2. project.obstacles
-//
-// This ensures the adaptive path generator sees every
-// known obstacle as blocked.
-//
+          if (!currentPosition) {
+            state.coverageRunning = false;
+            state.coveragePaused = true;
+            state.lastCommand = "STOP";
 
-const adaptiveGrid =
-  project.grid.map(
-    (gridRow) =>
-      gridRow.map(
-        (cell) =>
-          Number(cell)
-      )
-  );
-
-// ==========================================
-// ADD ALL STORED OBSTACLES TO ADAPTIVE GRID
-// ==========================================
-
-if (
-  Array.isArray(project.obstacles)
-) {
-
-  for (
-    const obstacle of project.obstacles
-  ) {
-
-    if (
-      !Array.isArray(obstacle) ||
-      obstacle.length !== 2
-    ) {
-
-      continue;
-
-    }
-
-    const obstacleRow =
-      Number(obstacle[0]);
-
-    const obstacleCol =
-      Number(obstacle[1]);
-
-    // ------------------------------------------
-    // Make sure obstacle is inside the grid
-    // ------------------------------------------
-
-    if (
-      Number.isInteger(obstacleRow) &&
-      Number.isInteger(obstacleCol) &&
-      obstacleRow >= 0 &&
-      obstacleCol >= 0 &&
-      obstacleRow < adaptiveGrid.length &&
-      obstacleCol < adaptiveGrid[0].length
-    ) {
-
-      adaptiveGrid[
-        obstacleRow
-      ][
-        obstacleCol
-      ] = 1;
-
-    }
-
-  }
-
-}
-
-// ==========================================
-// GENERATE ADAPTIVE PATH
-// ==========================================
-
-const adaptiveCoverage =
-  generateAdaptiveCoveragePath(
-    adaptiveGrid,
-    currentPosition,
-    robotStatus.coverageVisited
-  );
-
-          // ==========================================
-          // CHECK WHETHER NEW PATH EXISTS
-          // ==========================================
-
-          if (
-            !adaptiveCoverage.path ||
-            adaptiveCoverage.path.length === 0
-          ) {
-
-            console.log(
-              "❌ No safe adaptive coverage path found."
-            );
-
-            robotStatus.coverageRunning =
-              false;
-
-            robotStatus.coveragePaused =
-              true;
-
-            robotStatus.lastCommand =
-              "STOP";
-
-            clearInterval(
-              robotStatus.coverageTimer
-            );
-
-            robotStatus.coverageTimer =
-              null;
-
+            if (state.coverageTimer) {
+              clearInterval(state.coverageTimer);
+              state.coverageTimer = null;
+            }
             return;
-
           }
 
-          // ==========================================
-          // REPLACE CURRENT PATH
-          // ==========================================
-
-          robotStatus.coveragePath =
-            adaptiveCoverage.path;
-
-          robotStatus.coverageTargets =
-            adaptiveCoverage.targets;
-
-          robotStatus.coverageTotalCells =
-            robotStatus.coverageVisited.length +
-            adaptiveCoverage.targets.length;
-
-          robotStatus.coverageCurrentIndex =
-            0;
-
-          robotStatus.coverageCurrentPosition =
-            currentPosition;
-
-          robotStatus.coverageRunning =
-            true;
-
-          robotStatus.coveragePaused =
-            false;
-
-          robotStatus.lastCommand =
-            "COVERAGE";
-
-          console.log(
-            "🔄 Adaptive coverage path generated."
+          const adaptiveGrid = project.grid.map((gridRow) =>
+            gridRow.map((cell) => Number(cell))
           );
 
-          console.log(
-            "New path length:",
-            adaptiveCoverage.path.length
+          // Preserve the robot's assigned half for normal
+          // obstacle replanning. HARP takeover replanning
+          // uses the full map in replanHarpTakeover().
+          const splitColumn = Math.ceil(
+            adaptiveGrid[0].length / 2
           );
 
-          console.log(
-            "Remaining target cells:",
-            adaptiveCoverage.targets.length
-          );
+          for (let r = 0; r < adaptiveGrid.length; r++) {
+            for (let c = 0; c < adaptiveGrid[r].length; c++) {
+              const outsideRobotArea =
+                robotId === "R1"
+                  ? c >= splitColumn
+                  : c < splitColumn;
 
-          console.log(
-            "📍 Adaptive coverage starting from:",
-            currentPosition
-          );
+              const isCurrentPosition =
+                r === Number(currentPosition[0]) &&
+                c === Number(currentPosition[1]);
 
-          console.log(
-            "▶️ Automatically continuing coverage."
-          );
+              if (outsideRobotArea && !isCurrentPosition) {
+                adaptiveGrid[r][c] = 1;
+              }
+            }
+          }
 
-          // ==========================================
-          // DO NOT MOVE INTO THE BLOCKED CELL
-          //
-          // The next interval will use the new path.
-          // ==========================================
+          if (Array.isArray(project.obstacles)) {
+            for (const obstacle of project.obstacles) {
+              if (
+                !Array.isArray(obstacle) ||
+                obstacle.length !== 2
+              ) {
+                continue;
+              }
 
-          return;
+              const obstacleRow = Number(obstacle[0]);
+              const obstacleCol = Number(obstacle[1]);
 
-        }
+              if (
+                Number.isInteger(obstacleRow) &&
+                Number.isInteger(obstacleCol) &&
+                obstacleRow >= 0 &&
+                obstacleCol >= 0 &&
+                obstacleRow < adaptiveGrid.length &&
+                obstacleCol < adaptiveGrid[0].length
+              ) {
+                adaptiveGrid[obstacleRow][obstacleCol] = 1;
+              }
+            }
+          }
 
-        // ============================================
-        // MOVE ROBOT
-        // ============================================
-
-        project.robotPosition =
-          [row, col];
-
-        robotStatus.coverageCurrentPosition =
-          [row, col];
-
-        // ============================================
-        // ADD UNIQUE CELL TO VISITED
-        // ============================================
-
-        const alreadyVisited =
-          robotStatus.coverageVisited.some(
-            (cell) =>
-              Number(cell[0]) === row &&
-              Number(cell[1]) === col
-          );
-
-        if (!alreadyVisited) {
-
-          robotStatus.coverageVisited.push(
-            [row, col]
-          );
-
-        }
-
-        // ============================================
-        // CALCULATE PROGRESS
-        // ============================================
-
-        if (
-          robotStatus.coverageTotalCells > 0
-        ) {
-
-          robotStatus.coverageProgress =
-            Math.round(
-              (
-                robotStatus.coverageVisited.length /
-                robotStatus.coverageTotalCells
-              ) * 100
+          const adaptiveCoverage =
+            generateAdaptiveCoveragePath(
+              adaptiveGrid,
+              currentPosition,
+              state.coverageVisited
             );
 
+          if (
+            !adaptiveCoverage ||
+            !Array.isArray(adaptiveCoverage.path) ||
+            adaptiveCoverage.path.length === 0
+          ) {
+            state.coverageRunning = false;
+            state.coveragePaused = true;
+            state.lastCommand = "STOP";
+
+            if (state.coverageTimer) {
+              clearInterval(state.coverageTimer);
+              state.coverageTimer = null;
+            }
+
+            console.log(
+              `${robotId}: No safe adaptive coverage path found.`
+            );
+            return;
+          }
+
+          state.coveragePath = adaptiveCoverage.path;
+          state.coverageTargets = adaptiveCoverage.targets || [];
+
+          state.coverageTotalCells =
+            state.coverageVisited.length +
+            state.coverageTargets.length;
+
+          state.coverageCurrentIndex = 0;
+          state.coverageCurrentPosition = [
+            Number(currentPosition[0]),
+            Number(currentPosition[1]),
+          ];
+
+          state.coverageRunning = true;
+          state.coveragePaused = false;
+          state.lastCommand = "COVERAGE";
+
+          console.log(
+            `${robotId}: Adaptive coverage path generated.`
+          );
+
+          return;
         }
 
-        // ============================================
-        // ADVANCE PATH INDEX
-        // ============================================
+        // -----------------------------------------------
+        // UPDATE THIS ROBOT'S POSITION
+        // -----------------------------------------------
 
-        robotStatus.coverageCurrentIndex++;
+        saveRobotPosition(project, robotId, [row, col]);
 
-        // ============================================
-        // SAVE PROJECT
-        // ============================================
+        state.coverageCurrentPosition = [row, col];
+
+        const alreadyVisited = state.coverageVisited.some(
+          (cell) =>
+            Number(cell[0]) === row &&
+            Number(cell[1]) === col
+        );
+
+        if (!alreadyVisited) {
+          state.coverageVisited.push([row, col]);
+        }
+
+        if (state.coverageTotalCells > 0) {
+          state.coverageProgress = Math.min(
+            100,
+            Math.round(
+              (state.coverageVisited.length /
+                state.coverageTotalCells) *
+                100
+            )
+          );
+        }
+
+        state.coverageCurrentIndex++;
 
         await project.save();
 
-        console.log(
-          `🤖 Simulation moved to [${row}, ${col}] | Progress: ${robotStatus.coverageProgress}%`
-        );
-
-        // ============================================
-        // CHECK COMPLETION
-        // ============================================
-
-        if (
-          robotStatus.coverageProgress >= 100
-        ) {
-
-          robotStatus.coverageProgress =
-            100;
-
-          robotStatus.coverageRunning =
-            false;
-
-          robotStatus.coveragePaused =
-            false;
-
-          robotStatus.lastCommand =
-            "STOP";
-
-          clearInterval(
-            robotStatus.coverageTimer
-          );
-
-          robotStatus.coverageTimer =
-            null;
-
-          console.log(
-            "🎉 Coverage simulation completed."
-          );
-
+        // The run might have been superseded while saving.
+        if (state.coverageRunId !== runId) {
+          return;
         }
 
-      }, 1000);
+        console.log(
+          `${robotId}: Simulation moved to [${row}, ${col}] | Progress: ${state.coverageProgress}%`
+        );
 
+        // -----------------------------------------------
+        // FINAL CELL — CHECK FOR TAKEOVER BEFORE STOPPING
+        // -----------------------------------------------
+
+        if (
+          state.coverageProgress >= 100 ||
+          state.coverageCurrentIndex >= state.coveragePath.length
+        ) {
+          if (state.coverageTimer) {
+            clearInterval(state.coverageTimer);
+            state.coverageTimer = null;
+          }
+
+          state.coverageRunning = false;
+          state.coveragePaused = false;
+          state.lastCommand = "STOP";
+
+          const takeoverStarted = await replanHarpTakeover(
+            projectId,
+            robotId
+          );
+
+          if (takeoverStarted) {
+            return;
+          }
+
+          if (state.coverageRunId !== runId) {
+            return;
+          }
+
+          state.coverageProgress = 100;
+
+          console.log(
+            `${robotId}: Coverage simulation completed.`
+          );
+        }
+      } catch (tickError) {
+        console.error(
+          `${robotId}: Coverage tick error:`,
+          tickError
+        );
+
+        if (state.coverageTimer) {
+          clearInterval(state.coverageTimer);
+          state.coverageTimer = null;
+        }
+
+        state.coverageRunning = false;
+        state.coveragePaused = true;
+        state.lastCommand = "STOP";
+      }
+    }, 1000);
   } catch (error) {
-
     console.error(
-      "Coverage Simulation Error:",
+      `${robotId}: Coverage Simulation Error:`,
       error
     );
 
-    robotStatus.coverageRunning =
-      false;
+    state.coverageRunning = false;
+    state.coveragePaused = true;
+    state.lastCommand = "STOP";
 
-    robotStatus.coveragePaused =
-      true;
-
-    if (
-      robotStatus.coverageTimer
-    ) {
-
-      clearInterval(
-        robotStatus.coverageTimer
-      );
-
-      robotStatus.coverageTimer =
-        null;
-
+    if (state.coverageTimer) {
+      clearInterval(state.coverageTimer);
+      state.coverageTimer = null;
     }
-
   }
-
 };
 
 // =====================================================
 // SEND ADAPTIVE COVERAGE PATH TO REAL ROBOT
 // =====================================================
-//
-// Used after the robot reports an obstacle.
-//
-// The robot must already be stopped while this function
-// prepares and sends the replacement path.
-// =====================================================
 
 const sendAdaptiveCoveragePathToRobot = async (
-  projectId
+  projectId,
+  robotId = "R1"
 ) => {
+  const state = getRobotState(robotId);
+  const { ip, port } = getRobotConfig(robotId);
 
   try {
-
-    const robotIP =
-      process.env.ESP32_IP;
-
-    const robotPort =
-      process.env.ESP32_PORT || 80;
-
-    // ================================================
-    // REAL ROBOT CHECK
-    // ================================================
-
-    if (
-      !robotIP ||
-      !robotStatus.connected
-    ) {
-
+    if (!ip || !state.connected) {
       console.log(
-        "ℹ️ Robot not connected. Adaptive path remains in backend state."
+        `${robotId}: Robot not connected. Adaptive path remains in backend state.`
       );
 
       return {
         sent: false,
         simulation: true,
       };
-
     }
 
-    // ================================================
-    // CURRENT ROBOT POSITION
-    // ================================================
+    const project =
+      await Project.findById(projectId);
 
-    const currentPosition =
-      robotStatus.coverageCurrentPosition;
+    if (!project) {
+      throw new Error("Project not found.");
+    }
 
-    // ================================================
-    // SEND NEW PATH
-    // ================================================
-
-    console.log(
-      "\n========================================"
-    );
-
-    console.log(
-      "📡 Sending adaptive coverage path to ESP32"
-    );
-
-    console.log(
-      "Project:",
-      projectId
-    );
-
-    console.log(
-      "Starting position:",
-      currentPosition
-    );
-
-    console.log(
-      "Path length:",
-      robotStatus.coveragePath.length
-    );
-
-    console.log(
-      "Remaining targets:",
-      robotStatus.coverageTargets.length
-    );
-
-    console.log(
-      "========================================\n"
-    );
-
-    const response =
-      await axios.post(
-        `http://${robotIP}:${robotPort}/coverage`,
-        {
-          robotId:
-            projectId,
-
-          path:
-            robotStatus.coveragePath,
-
-          start:
-            currentPosition,
-
-          totalCells:
-            robotStatus.coverageTotalCells,
-
-          resume:
-            true,
-        },
-        {
-          timeout: 10000,
-        }
+    const selectedHeading =
+      getProjectRobotHeading(
+        project,
+        robotId
       );
 
-    // ================================================
-    // ROBOT ACCEPTED NEW PATH
-    // ================================================
-
-    robotStatus.coverageWaitingForReplan =
-      false;
-
-    robotStatus.coverageRunning =
-      true;
-
-    robotStatus.coveragePaused =
-      false;
-
-    robotStatus.lastCommand =
-      "COVERAGE";
-
     console.log(
-      "✅ ESP32 accepted adaptive coverage path."
+      `Sending adaptive coverage path to ${robotId}`
     );
 
-    console.log(
-      "▶️ Robot may resume coverage."
+    const response = await axios.post(
+      `http://${ip}:${port}/coverage`,
+      {
+        projectId,
+        robotId,
+        path: state.coveragePath,
+        start: state.coverageCurrentPosition,
+        heading: selectedHeading,
+        totalCells: state.coverageTotalCells,
+        action: "resume",
+      },
+      { timeout: 10000 }
     );
+
+    state.coverageWaitingForReplan = false;
+    state.coverageRunning = true;
+    state.coveragePaused = false;
+    state.lastCommand = "COVERAGE";
 
     return {
       sent: true,
       simulation: false,
       response: response.data,
     };
-
   } catch (error) {
+    state.coverageWaitingForReplan = true;
+    state.coverageRunning = true;
+    state.lastCommand = "STOP";
 
     console.error(
-      "❌ Failed to send adaptive coverage path to ESP32:"
-    );
-
-    console.error(
+      `Failed to send adaptive coverage path to ${robotId}:`,
       error.message
     );
 
-    // ================================================
-    // KEEP ROBOT IN WAITING STATE
-    // ================================================
-
-    robotStatus.coverageWaitingForReplan =
-      true;
-
-    robotStatus.coverageRunning =
-      true;
-
-    robotStatus.lastCommand =
-      "STOP";
-
     throw error;
-
   }
-
 };
-
 // =====================================================
 // SEND COVERAGE PATH
 // =====================================================
 
 const sendCoveragePath = async (req, res) => {
+  const robotId = getRobotId(req);
+
+  if (!robotId) {
+    return res.status(400).json({
+      success: false,
+      message: "robotId must be R1 or R2.",
+    });
+  }
+
+  const state = getRobotState(robotId);
+  const { ip, port } = getRobotConfig(robotId);
 
   try {
-
     const {
       projectId,
       path,
       start,
+      action = "start",
     } = req.body;
 
-    // ================================================
-    // VALIDATION
-    // ================================================
+    console.log("[COVERAGE REQUEST DEBUG]", {
+  robotId,
+  projectId,
+  action,
+  pathIsArray: Array.isArray(path),
+  pathLength: Array.isArray(path) ? path.length : null,
+});
 
     if (!projectId) {
+      return res.status(400).json({
+        success: false,
+        message: "Project ID is required.",
+      });
+    }
 
+    if (!["start", "resume", "restart"].includes(action)) {
       return res.status(400).json({
         success: false,
         message:
-          "Project ID is required.",
+          "Action must be start, resume, or restart.",
       });
-
     }
 
-    if (
-      !Array.isArray(path) ||
-      path.length === 0
-    ) {
+    if (!Array.isArray(path) || path.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Coverage path is required.",
+      });
+    }
 
+    const validPath = path.every(
+      (cell) =>
+        Array.isArray(cell) &&
+        cell.length === 2 &&
+        Number.isInteger(Number(cell[0])) &&
+        Number.isInteger(Number(cell[1])) &&
+        Number(cell[0]) >= 0 &&
+        Number(cell[1]) >= 0
+    );
+
+    if (!validPath) {
       return res.status(400).json({
         success: false,
         message:
-          "Coverage path is required.",
+          "Coverage path contains invalid coordinates.",
       });
-
     }
 
-    const project =
-      await Project.findById(
-        projectId
-      );
+    const project = await Project.findById(projectId);
 
     if (!project) {
-
       return res.status(404).json({
         success: false,
-        message:
-          "Project not found.",
+        message: "Project not found.",
       });
-
     }
-
-    // ================================================
-    // DETERMINE WHETHER THIS IS A RESUME
-    // ================================================
-
-    const isResume =
-      robotStatus.coveragePaused &&
-      robotStatus.coveragePath.length > 0;
-
-    // ================================================
-    // SAVE CURRENT POSITION BEFORE CHANGING IT
-    // ================================================
-
-    const previousPosition =
-      robotStatus.coverageCurrentPosition;
-
-    // ================================================
-    // DETERMINE START POSITION
-    // ================================================
-
-    const coverageStart =
-      Array.isArray(start) &&
-      start.length === 2
-        ? start
-        : Array.isArray(project.robotPosition) &&
-          project.robotPosition.length === 2
-        ? project.robotPosition
-        : path[0];
-
-    // ================================================
-    // STORE COVERAGE STATE
-    // ================================================
-
-    robotStatus.coverageRunning =
-  true;
-
-robotStatus.coveragePaused =
-  false;
-
-robotStatus.coverageWaitingForReplan =
-  false;
-
-  // =====================================================
-// CALCULATE UNIQUE COVERAGE TARGETS
-// =====================================================
-
-const uniqueTargets = [];
-
-for (const cell of path) {
-  const exists = uniqueTargets.some(
-    (target) =>
-      target[0] === cell[0] &&
-      target[1] === cell[1]
-  );
-
-  if (!exists) {
-    uniqueTargets.push(cell);
-  }
-}
-
-robotStatus.coverageTargets = uniqueTargets;
-
-robotStatus.coverageTotalCells =
-  uniqueTargets.length;
-
-    // ================================================
-    // NEW COVERAGE
-    // ================================================
-
-    if (!isResume) {
-
-      robotStatus.coveragePath =
-        path;
-
-      robotStatus.coverageVisited =
-        [];
-
-      robotStatus.coverageProgress =
-        0;
-
-      robotStatus.coverageCurrentIndex =
-        0;
-
-    }
-
-    // ================================================
-    // RESUME EXISTING COVERAGE
-    // ================================================
-
-    if (isResume) {
-
-      let resumeIndex = -1;
-
-      // ----------------------------------------------
-      // Use previous robot position
-      // ----------------------------------------------
-
-      if (
-        Array.isArray(previousPosition) &&
-        previousPosition.length === 2
-      ) {
-
-        resumeIndex =
-          robotStatus.coveragePath.findIndex(
-            (cell) =>
-              Number(cell[0]) ===
-                Number(previousPosition[0]) &&
-              Number(cell[1]) ===
-                Number(previousPosition[1])
-          );
-
-      }
-
-      // ----------------------------------------------
-      // Continue after current position
-      // ----------------------------------------------
-
-      if (
-        resumeIndex !== -1
-      ) {
-
-        robotStatus.coverageCurrentIndex =
-          resumeIndex + 1;
-
-      }
-
-    }
-
-    // ================================================
-    // UPDATE CURRENT POSITION
-    // ================================================
-
-    robotStatus.coverageCurrentPosition =
-      coverageStart;
 
     if (
-      Array.isArray(coverageStart) &&
-      coverageStart.length === 2
+      action === "resume" &&
+      state.coveragePath.length === 0
     ) {
-
-      project.robotPosition =
-        coverageStart;
-
+      return res.status(400).json({
+        success: false,
+        message:
+          "There is no existing coverage path to resume.",
+      });
     }
+
+    const existingPosition =
+      getProjectRobotPosition(project, robotId);
+
+    const coverageStart =
+      Array.isArray(start) && start.length === 2
+        ? [Number(start[0]), Number(start[1])]
+        : existingPosition || path[0].map(Number);
+
+    const normalisedPath = path.map((cell) => [
+      Number(cell[0]),
+      Number(cell[1]),
+    ]);
+
+    const uniqueCells = (cells) => {
+      const seen = new Set();
+
+      return cells.filter((cell) => {
+        const key =
+          `${Number(cell[0])},${Number(cell[1])}`;
+
+        if (seen.has(key)) {
+          return false;
+        }
+
+        seen.add(key);
+        return true;
+      });
+    };
+
+    if (action === "start" || action === "restart") {
+      state.coverageVisited = [];
+      state.coverageProgress = 0;
+      state.coverageTargets =
+        uniqueCells(normalisedPath);
+      state.coverageTotalCells =
+        state.coverageTargets.length;
+    } else {
+      if (!Array.isArray(state.coverageVisited)) {
+        state.coverageVisited = [];
+      }
+
+      if (
+        !Array.isArray(state.coverageTargets) ||
+        state.coverageTargets.length === 0
+      ) {
+        state.coverageTargets =
+          uniqueCells(normalisedPath);
+      }
+
+      if (!state.coverageTotalCells) {
+        state.coverageTotalCells =
+          state.coverageTargets.length;
+      }
+    }
+
+    if (state.coverageTimer) {
+      clearInterval(state.coverageTimer);
+      state.coverageTimer = null;
+    }
+
+    state.coverageRunId =
+      (state.coverageRunId || 0) + 1;
+
+    state.projectId = projectId;
+
+    state.coveragePath = normalisedPath;
+    state.coverageCurrentIndex = 0;
+    state.coverageCurrentPosition = coverageStart;
+    state.coverageRunning = true;
+    state.coveragePaused = false;
+    state.coverageWaitingForReplan = false;
+    state.lastCommand = "COVERAGE";
+
+    saveRobotPosition(
+      project,
+      robotId,
+      coverageStart
+    );
 
     await project.save();
 
-    // ================================================
+    // -----------------------------------------------
     // SIMULATION MODE
-    // ================================================
+    // -----------------------------------------------
 
-    if (
-      !process.env.ESP32_IP ||
-      !robotStatus.connected
-    ) {
-
-      robotStatus.mode =
-        "Simulation";
-
-      robotStatus.connected =
-        false;
-
-      // ==============================================
-      // BUILD UNIQUE COVERAGE TARGET LIST
-      // ==============================================
-
-      const uniqueTargets = [];
-
-      for (
-        const cell of robotStatus.coveragePath
-      ) {
-
-        if (
-          !Array.isArray(cell) ||
-          cell.length !== 2
-        ) {
-
-          continue;
-
-        }
-
-        const exists =
-          uniqueTargets.some(
-            (target) =>
-              Number(target[0]) ===
-                Number(cell[0]) &&
-              Number(target[1]) ===
-                Number(cell[1])
-          );
-
-        if (!exists) {
-
-          uniqueTargets.push([
-            Number(cell[0]),
-            Number(cell[1])
-          ]);
-
-        }
-
-      }
-
-      robotStatus.coverageTargets =
-        uniqueTargets;
-
-      robotStatus.coverageTotalCells =
-        uniqueTargets.length;
-
-      // ==============================================
-      // START SIMULATION
-      // ==============================================
+    if (!ip || !state.connected) {
+      state.mode = "Simulation";
+      state.connected = false;
 
       simulateCoverageMovement(
-        projectId
+        projectId,
+        robotId,
+        state.coverageRunId
       );
 
       return res.json({
-
         success: true,
-
+        action,
         message:
-          "Coverage simulation started.",
-
-        mode:
-          "Simulation",
-
-        projectId,
-
-        start:
-          coverageStart,
-
-        totalCells:
-          robotStatus.coverageTotalCells,
-
-        pathLength:
-          robotStatus.coveragePath.length,
-
-        coverageRunning:
-          robotStatus.coverageRunning,
-
-        coveragePaused:
-          robotStatus.coveragePaused,
-
-        coverageProgress:
-          robotStatus.coverageProgress,
-
+          `Coverage ${action}ed in simulation mode.`,
+        robotId,
+        mode: "Simulation",
+        coverageRunning: true,
+        coveragePaused: false,
+        coverageProgress: state.coverageProgress,
+        coverageVisited: state.coverageVisited,
+        coverageTotalCells: state.coverageTotalCells,
       });
-
     }
 
-    // ================================================
+    // -----------------------------------------------
     // REAL ESP32
-    // ================================================
+    // -----------------------------------------------
 
-    const robotIP =
-      process.env.ESP32_IP;
+    const selectedHeading =
+  project.robotHeadings?.[robotId] ||
+  project.robotHeading ||
+  "NORTH";
 
-    const robotPort =
-      process.env.ESP32_PORT || 80;
+const response = await axios.post(
+  `http://${ip}:${port}/coverage`,
+  {
+    projectId,
+    robotId,
+    path: normalisedPath,
+    start: coverageStart,
+    heading: selectedHeading,
+    totalCells: state.coverageTotalCells,
+    action,
+  },
+  { timeout: 10000 }
+);
 
-    const response =
-      await axios.post(
-        `http://${robotIP}:${robotPort}/coverage`,
-        {
-          robotId:
-            projectId,
+    state.mode = "Real Robot";
+    state.connected = true;
 
-          path:
-            robotStatus.coveragePath,
-
-          start:
-            coverageStart,
-
-          totalCells:
-            robotStatus.coverageTotalCells ||
-            robotStatus.coveragePath.length,
-        },
-        {
-          timeout: 10000,
-        }
-      );
-
-    robotStatus.mode =
-  "Real Robot";
-
-robotStatus.connected =
-  true;
-
-robotStatus.coverageWaitingForReplan =
-  false;
-
-robotStatus.coverageRunning =
-  true;
-
-robotStatus.coveragePaused =
-  false;
-
-robotStatus.lastCommand =
-  "COVERAGE";
-
-return res.json({
-
+    return res.json({
       success: true,
-
+      action,
       message:
-        "Coverage path sent to robot.",
+        "Coverage request accepted by ESP32.",
+      robotId,
+      mode: "Real Robot",
+      coverageRunning: state.coverageRunning,
+      coveragePaused: state.coveragePaused,
+      coverageProgress: state.coverageProgress,
+      coverageVisited: state.coverageVisited,
+      coverageTotalCells: state.coverageTotalCells,
+      robotResponse: response.data,
+    });
+   } catch (error) {
+    console.error(`${robotId}: Coverage Send Error:`, error.message);
 
-      mode:
-        "ESP32",
-
-      projectId,
-
-      start:
-        coverageStart,
-
-      totalCells:
-        robotStatus.coverageTotalCells ||
-        robotStatus.coveragePath.length,
-
-      coverageRunning:
-        robotStatus.coverageRunning,
-
-      coveragePaused:
-        robotStatus.coveragePaused,
-
-      coverageProgress:
-        robotStatus.coverageProgress,
-
-      robotResponse:
-        response.data,
-
+    console.error("[COVERAGE SEND FAILURE]", {
+      robotId,
+      message: error.message,
+      status: error.response?.status,
+      response: error.response?.data,
+      url: error.config?.url,
+      method: error.config?.method,
     });
 
-  } catch (error) {
-
-    console.error(
-      "Coverage Send Error:",
-      error
-    );
-
-    robotStatus.coverageRunning =
-      false;
+    state.coverageRunning = false;
+    state.coveragePaused = true;
+    state.lastCommand = "STOP";
 
     return res.status(500).json({
-
       success: false,
-
-      message:
-        "Failed to send coverage path.",
-
-      error:
-        error.message,
-
+      robotId,
+      message: "Failed to send coverage path.",
+      error: error.message,
     });
-
   }
-
 };
-
 // =====================================================
 // STOP / PAUSE COVERAGE
 // =====================================================
 
 const stopCoverage = async (req, res) => {
+  const robotId = getRobotId(req);
+
+  if (!robotId) {
+    return res.status(400).json({
+      success: false,
+      message: "robotId must be R1 or R2.",
+    });
+  }
+
+  const state = getRobotState(robotId);
+  const { ip, port } = getRobotConfig(robotId);
 
   try {
+    state.coverageRunId =
+      (state.coverageRunId || 0) + 1;
 
-    // ================================================
-    // STOP SIMULATION TIMER
-    // ================================================
-
-    if (
-      robotStatus.coverageTimer
-    ) {
-
-      clearInterval(
-        robotStatus.coverageTimer
-      );
-
-      robotStatus.coverageTimer =
-        null;
-
+    if (state.coverageTimer) {
+      clearInterval(state.coverageTimer);
+      state.coverageTimer = null;
     }
 
-    robotStatus.coverageRunning =
-      false;
+    state.coverageRunning = false;
+    state.coveragePaused = true;
+    state.coverageWaitingForReplan = false;
+    state.lastCommand = "STOP";
 
-    robotStatus.coveragePaused =
-      true;
-
-    robotStatus.lastCommand =
-      "STOP";
-
-    // ================================================
-    // SIMULATION MODE
-    // ================================================
-
-    if (
-      !process.env.ESP32_IP ||
-      !robotStatus.connected
-    ) {
-
+    if (!ip || !state.connected) {
       return res.json({
-
         success: true,
-
+        robotId,
         message:
           "Coverage paused in simulation mode.",
-
-        coverageRunning:
-          robotStatus.coverageRunning,
-
-        coveragePaused:
-          robotStatus.coveragePaused,
-
-        coverageProgress:
-          robotStatus.coverageProgress,
-
-        coverageVisited:
-          robotStatus.coverageVisited,
-
+        coverageRunning: state.coverageRunning,
+        coveragePaused: state.coveragePaused,
+        coverageProgress: state.coverageProgress,
+        coverageVisited: state.coverageVisited,
         currentPosition:
-          robotStatus.coverageCurrentPosition,
-
+          state.coverageCurrentPosition,
       });
-
     }
 
-    // ================================================
-    // STOP REAL ROBOT
-    // ================================================
-
-    const robotIP =
-      process.env.ESP32_IP;
-
-    const robotPort =
-      process.env.ESP32_PORT || 80;
-
     await axios.post(
-
-      `http://${robotIP}:${robotPort}/command`,
-
-      {
-        command:
-          "STOP",
-      },
-
-      {
-        timeout:
-          10000,
-      }
-
+      `http://${ip}:${port}/command`,
+      { command: "STOP" },
+      { timeout: 10000 }
     );
 
     return res.json({
-
       success: true,
-
-      message:
-        "Coverage paused successfully.",
-
-      coverageRunning:
-        robotStatus.coverageRunning,
-
-      coveragePaused:
-        robotStatus.coveragePaused,
-
-      coverageProgress:
-        robotStatus.coverageProgress,
-
-      coverageVisited:
-        robotStatus.coverageVisited,
-
+      robotId,
+      message: "Coverage paused successfully.",
+      coverageRunning: state.coverageRunning,
+      coveragePaused: state.coveragePaused,
+      coverageProgress: state.coverageProgress,
+      coverageVisited: state.coverageVisited,
       currentPosition:
-        robotStatus.coverageCurrentPosition,
-
+        state.coverageCurrentPosition,
     });
-
   } catch (error) {
-
     console.error(
-      "Coverage Stop Error:",
-      error
+      `${robotId}: Coverage Stop Error:`,
+      error.message
     );
 
-    robotStatus.coverageRunning =
-      false;
-
-    robotStatus.coveragePaused =
-      true;
+    state.coverageRunning = false;
+    state.coveragePaused = true;
+    state.lastCommand = "STOP";
 
     return res.status(500).json({
-
       success: false,
-
-      message:
-        "Failed to stop coverage.",
-
-      error:
-        error.message,
-
+      robotId,
+      message: "Failed to stop coverage.",
+      error: error.message,
     });
-
   }
-
 };
 
 // =====================================================
 // UPDATE COVERAGE PROGRESS
 // =====================================================
 
-const updateCoverageProgress = async (
-  req,
-  res
-) => {
+const updateCoverageProgress = async (req, res) => {
+  const robotId = getRobotId(req);
+
+  if (!robotId) {
+    return res.status(400).json({
+      success: false,
+      message: "robotId must be R1 or R2.",
+    });
+  }
+
+  const state = getRobotState(robotId);
 
   try {
-
-    const {
-      projectId,
-      position,
-    } = req.body;
+    const { projectId, position } = req.body;
 
     if (!projectId) {
-
       return res.status(400).json({
         success: false,
-        message:
-          "Project ID is required.",
+        message: "Project ID is required.",
       });
-
     }
 
     if (
       !Array.isArray(position) ||
-      position.length !== 2
+      position.length !== 2 ||
+      !position.every(
+        (value) => Number.isInteger(Number(value))
+      )
     ) {
-
       return res.status(400).json({
         success: false,
-        message:
-          "Valid robot position is required.",
+        message: "Valid robot position is required.",
       });
-
     }
 
-    const project =
-      await Project.findById(
-        projectId
-      );
+    const row = Number(position[0]);
+    const col = Number(position[1]);
+
+    const project = await Project.findById(projectId);
 
     if (!project) {
-
       return res.status(404).json({
         success: false,
-        message:
-          "Project not found.",
+        message: "Project not found.",
       });
-
     }
 
-    // ================================================
-    // UPDATE CURRENT POSITION
-    // ================================================
+    if (
+      !project.grid?.[row] ||
+      col < 0 ||
+      col >= project.grid[row].length
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Robot position is outside the map.",
+      });
+    }
 
-    project.robotPosition =
-      position;
+    saveRobotPosition(
+      project,
+      robotId,
+      [row, col]
+    );
 
-    robotStatus.coverageCurrentPosition =
-      position;
+    state.coverageCurrentPosition = [row, col];
 
-      robotStatus.coverageWaitingForReplan =
-  false;
-
-    // ================================================
-    // ADD TO VISITED CELLS
-    // ================================================
+    if (!Array.isArray(state.coverageVisited)) {
+      state.coverageVisited = [];
+    }
 
     const alreadyVisited =
-      robotStatus.coverageVisited.some(
+      state.coverageVisited.some(
         (cell) =>
-          Number(cell[0]) === Number(position[0]) &&
-          Number(cell[1]) === Number(position[1])
+          Number(cell[0]) === row &&
+          Number(cell[1]) === col
       );
 
     if (!alreadyVisited) {
-
-      robotStatus.coverageVisited.push(
-        position
-      );
-
+      state.coverageVisited.push([row, col]);
     }
-
-    // ================================================
-    // CALCULATE PROGRESS
-    // ================================================
 
     const totalCells =
-      robotStatus.coverageTotalCells ||
-      robotStatus.coveragePath.length;
+      state.coverageTotalCells ||
+      state.coveragePath.length;
 
-    if (
-      totalCells > 0
-    ) {
-
-      robotStatus.coverageProgress =
+    if (totalCells > 0) {
+      state.coverageProgress = Math.min(
+        100,
         Math.round(
           (
-            robotStatus.coverageVisited.length /
+            state.coverageVisited.length /
             totalCells
           ) * 100
-        );
-
+        )
+      );
     }
 
-    // ================================================
-    // CHECK COMPLETION
-    // ================================================
+    if (state.coverageProgress >= 100) {
+      state.coverageProgress = 100;
+      state.coverageRunning = false;
+      state.coveragePaused = false;
+      state.lastCommand = "STOP";
 
-    if (
-      robotStatus.coverageProgress >= 100
-    ) {
-
-      robotStatus.coverageProgress =
-        100;
-
-      robotStatus.coverageRunning =
-        false;
-
-      robotStatus.coveragePaused =
-        false;
-
-      robotStatus.lastCommand =
-        "STOP";
-
+      if (state.coverageTimer) {
+        clearInterval(state.coverageTimer);
+        state.coverageTimer = null;
+      }
     }
 
     await project.save();
 
     return res.json({
-
       success: true,
-
-      position,
-
-      coverageVisited:
-        robotStatus.coverageVisited,
-
-      coverageProgress:
-        robotStatus.coverageProgress,
-
-      coverageRunning:
-        robotStatus.coverageRunning,
-
-      coveragePaused:
-        robotStatus.coveragePaused,
-
+      robotId,
+      position: [row, col],
+      coverageVisited: state.coverageVisited,
+      coverageProgress: state.coverageProgress,
+      coverageRunning: state.coverageRunning,
+      coveragePaused: state.coveragePaused,
       coverageComplete:
-        robotStatus.coverageProgress >= 100,
-
+        state.coverageProgress >= 100,
     });
-
   } catch (error) {
-
     console.error(
-      "Coverage Progress Error:",
+      `${robotId}: Coverage Progress Error:`,
       error
     );
 
     return res.status(500).json({
-
       success: false,
-
+      robotId,
       message:
         "Failed to update coverage progress.",
-
-      error:
-        error.message,
-
+      error: error.message,
     });
-
   }
-
 };
-
 // =====================================================
 // GET COVERAGE STATUS
 // =====================================================
 
-const getCoverageStatus = async (
-  req,
-  res
-) => {
+const getCoverageStatus = (req, res) => {
+  const robotId = getRobotId(req);
+
+  if (!robotId) {
+    return res.status(400).json({
+      success: false,
+      message: "robotId must be R1 or R2.",
+    });
+  }
+
+  const state = getRobotState(robotId);
 
   return res.json({
-
     success: true,
-
+    robotId,
     coverageWaitingForReplan:
-  robotStatus.coverageWaitingForReplan,
-
-    coverageRunning:
-      robotStatus.coverageRunning,
-
-    coveragePaused:
-      robotStatus.coveragePaused,
-
-    coverageProgress:
-      robotStatus.coverageProgress,
-
-    coveragePath:
-      robotStatus.coveragePath,
-
-    coverageVisited:
-      robotStatus.coverageVisited,
-
-    coverageTargets:
-      robotStatus.coverageTargets,
-
-    coverageTotalCells:
-      robotStatus.coverageTotalCells,
-
-    currentPosition:
-      robotStatus.coverageCurrentPosition,
-
-    currentIndex:
-      robotStatus.coverageCurrentIndex,
-
-    complete:
-      robotStatus.coverageProgress >= 100,
-
+      state.coverageWaitingForReplan,
+    coverageRunning: state.coverageRunning,
+    coveragePaused: state.coveragePaused,
+    coverageProgress: state.coverageProgress,
+    coveragePath: state.coveragePath,
+    coverageVisited: state.coverageVisited,
+    coverageTargets: state.coverageTargets,
+    coverageTotalCells: state.coverageTotalCells,
+    currentPosition: state.coverageCurrentPosition,
+    currentIndex: state.coverageCurrentIndex,
+    complete: state.coverageProgress >= 100,
   });
-
 };
 
-// ================================
-// Robot Status
-// ================================
+// =====================================================
+// GET ROBOT STATUS
+// =====================================================
 
-const getRobotStatus = (
-  req,
-  res
-) => {
 
-  res.status(200).json({
+const getRobotStatus = (req, res) => {
+  const robotId = getRobotId(req);
 
+  if (!robotId) {
+    return res.status(400).json({
+      success: false,
+      message: "robotId must be R1 or R2.",
+    });
+  }
+
+  const state = getRobotState(robotId);
+
+  // Exclude internal timer handles and other non-serialisable
+  // runtime objects from the API response.
+  const {
+    coverageTimer,
+    ...publicState
+  } = state;
+
+  return res.status(200).json({
     success: true,
-
-    robotStatus,
-
+    robotId,
+    robotStatus: publicState,
+    robots: robotStatus.robots,
   });
-
 };
 
-// =================================================
-// MOVEMENT REPORT
-// =================================================
 
-const reportMovement = async (
-  req,
-  res
-) => {
+// =====================================================
+// MOVEMENT REPORT
+// =====================================================
+
+const reportMovement = async (req, res) => {
+  const robotId = getRobotId(req);
+
+  if (!robotId) {
+    return res.status(400).json({
+      success: false,
+      message: "robotId must be R1 or R2.",
+    });
+  }
 
   try {
-
     const {
       projectId,
       movement,
@@ -1776,26 +1327,11 @@ const reportMovement = async (
       obstacle,
     } = req.body;
 
-    // ================= VALIDATION =================
-
     if (!projectId) {
-
       return res.status(400).json({
         success: false,
-        message:
-          "Project ID is required.",
+        message: "Project ID is required.",
       });
-
-    }
-
-    if (!movement) {
-
-      return res.status(400).json({
-        success: false,
-        message:
-          "Movement is required.",
-      });
-
     }
 
     const validMovements = [
@@ -1806,176 +1342,73 @@ const reportMovement = async (
       "STOP",
     ];
 
-    if (
-      !validMovements.includes(
-        movement
-      )
-    ) {
-
+    if (!validMovements.includes(movement)) {
       return res.status(400).json({
         success: false,
-        message:
-          "Invalid movement.",
+        message: "Invalid movement.",
       });
-
     }
 
-    // ================= FIND PROJECT =================
-
-    const project =
-      await Project.findById(
-        projectId
-      );
+    const project = await Project.findById(projectId);
 
     if (!project) {
-
       return res.status(404).json({
         success: false,
-        message:
-          "Project not found.",
+        message: "Project not found.",
       });
-
     }
 
-    // ================= CURRENT POSITION =================
+    const position =
+      getProjectRobotPosition(project, robotId);
 
-    if (
-      !Array.isArray(
-        project.robotPosition
-      ) ||
-      project.robotPosition.length !== 2
-    ) {
-
+    if (!position) {
       return res.status(400).json({
         success: false,
-        message:
-          "Robot position has not been set.",
+        message: "Robot position has not been set.",
       });
-
     }
 
-    let row =
-      Number(
-        project.robotPosition[0]
-      );
-
-    let col =
-      Number(
-        project.robotPosition[1]
-      );
+    let row = Number(position[0]);
+    let col = Number(position[1]);
 
     let heading =
-      project.robotHeading ||
-      "NORTH";
-
-    // ================= DISTANCE =================
+      getProjectRobotHeading(project, robotId);
 
     const movementDistance =
-      Number(distance) > 0
-        ? Number(distance)
-        : 1;
+      Number(distance) > 0 ? Number(distance) : 1;
 
-    // For now, one movement report represents
-    // one grid-cell movement.
-
+    // Retain the existing one-grid-cell movement model.
     const steps = 1;
 
-    // ================= UPDATE HEADING =================
-
-    if (
-      movement === "LEFT"
-    ) {
-
-      if (
-        heading === "NORTH"
-      ) heading = "WEST";
-
-      else if (
-        heading === "WEST"
-      ) heading = "SOUTH";
-
-      else if (
-        heading === "SOUTH"
-      ) heading = "EAST";
-
-      else if (
-        heading === "EAST"
-      ) heading = "NORTH";
-
+    if (movement === "LEFT") {
+      if (heading === "NORTH") heading = "WEST";
+      else if (heading === "WEST") heading = "SOUTH";
+      else if (heading === "SOUTH") heading = "EAST";
+      else if (heading === "EAST") heading = "NORTH";
     }
 
-    if (
-      movement === "RIGHT"
-    ) {
-
-      if (
-        heading === "NORTH"
-      ) heading = "EAST";
-
-      else if (
-        heading === "EAST"
-      ) heading = "SOUTH";
-
-      else if (
-        heading === "SOUTH"
-      ) heading = "WEST";
-
-      else if (
-        heading === "WEST"
-      ) heading = "NORTH";
-
+    if (movement === "RIGHT") {
+      if (heading === "NORTH") heading = "EAST";
+      else if (heading === "EAST") heading = "SOUTH";
+      else if (heading === "SOUTH") heading = "WEST";
+      else if (heading === "WEST") heading = "NORTH";
     }
 
-    // ================= CALCULATE POSITION =================
-
-    if (
-      movement === "FORWARD"
-    ) {
-
-      if (
-        heading === "NORTH"
-      ) row -= steps;
-
-      else if (
-        heading === "EAST"
-      ) col += steps;
-
-      else if (
-        heading === "SOUTH"
-      ) row += steps;
-
-      else if (
-        heading === "WEST"
-      ) col -= steps;
-
+    if (movement === "FORWARD") {
+      if (heading === "NORTH") row -= steps;
+      else if (heading === "EAST") col += steps;
+      else if (heading === "SOUTH") row += steps;
+      else if (heading === "WEST") col -= steps;
     }
 
-    if (
-      movement === "BACKWARD"
-    ) {
-
-      if (
-        heading === "NORTH"
-      ) row += steps;
-
-      else if (
-        heading === "EAST"
-      ) col -= steps;
-
-      else if (
-        heading === "SOUTH"
-      ) row -= steps;
-
-      else if (
-        heading === "WEST"
-      ) col += steps;
-
+    if (movement === "BACKWARD") {
+      if (heading === "NORTH") row += steps;
+      else if (heading === "EAST") col -= steps;
+      else if (heading === "SOUTH") row -= steps;
+      else if (heading === "WEST") col += steps;
     }
 
-    // ================= MAP BOUNDARY CHECK =================
-
-    const grid =
-      project.grid;
+    const grid = project.grid;
 
     if (
       row < 0 ||
@@ -1983,202 +1416,149 @@ const reportMovement = async (
       row >= grid.length ||
       col >= grid[0].length
     ) {
-
       return res.status(400).json({
-
         success: false,
-
-        message:
-          "Robot cannot move outside the map.",
-
-        robotPosition:
-          project.robotPosition,
-
-        robotHeading:
-          project.robotHeading,
-
+        message: "Robot cannot move outside the map.",
+        robotPosition: position,
+        robotHeading: heading,
       });
-
     }
 
-    // ================= OBSTACLE CHECK =================
-
-    if (
-      Number(grid[row][col]) === 1
-    ) {
-
+    if (Number(grid[row][col]) === 1) {
       return res.status(400).json({
-
         success: false,
-
-        message:
-          "Robot cannot move into an obstacle.",
-
-        robotPosition:
-          project.robotPosition,
-
-        robotHeading:
-          heading,
-
+        message: "Robot cannot move into an obstacle.",
+        robotPosition: position,
+        robotHeading: heading,
       });
-
     }
 
-    // ================= SAVE =================
-
-    project.robotPosition =
-      [row, col];
-
-    project.robotHeading =
-      heading;
+    saveRobotPosition(
+      project,
+      robotId,
+      [row, col],
+      heading
+    );
 
     await project.save();
 
     console.log(
-
-      `Robot movement: ${movement} | Position: [${row}, ${col}] | Heading: ${heading} | Distance: ${movementDistance} | Obstacle: ${obstacle}`
-
+      `Robot ${robotId} movement: ${movement} | Position: [${row}, ${col}] | Heading: ${heading} | Distance: ${movementDistance} | Obstacle: ${obstacle}`
     );
 
     return res.json({
-
       success: true,
-
+      robotId,
       message:
         "Robot movement recorded successfully.",
-
       movement,
-
-      distance:
-        movementDistance,
-
-      obstacle:
-        obstacle || false,
-
-      robotPosition:
-        project.robotPosition,
-
-      robotHeading:
-        project.robotHeading,
-
+      distance: movementDistance,
+      obstacle: obstacle || false,
+      robotPosition: [row, col],
+      robotHeading: heading,
     });
-
   } catch (error) {
-
-    console.log(
-      "Report Movement Error:",
+    console.error(
+      `${robotId}: Report Movement Error:`,
       error
     );
 
     return res.status(500).json({
-
       success: false,
-
+      robotId,
       message:
         "Failed to update robot movement.",
-
-      error:
-        error.message,
-
+      error: error.message,
     });
-
   }
-
 };
 
-// =================================================
+// =====================================================
 // UPDATE ROBOT POSITION
-// =================================================
+// =====================================================
 
-const updateRobotPosition = async (
-  req,
-  res
-) => {
+const updateRobotPosition = async (req, res) => {
+  const robotId = getRobotId(req);
+
+  if (!robotId) {
+    return res.status(400).json({
+      success: false,
+      message: "robotId must be R1 or R2.",
+    });
+  }
+
+  const state = getRobotState(robotId);
 
   try {
-
     const {
       projectId,
-      robotPosition
+      robotPosition,
+      robotHeading,
     } = req.body;
 
-    // ==============================
-    // VALIDATION
-    // ==============================
-
     if (!projectId) {
-
       return res.status(400).json({
         success: false,
-        message:
-          "Project ID is required."
+        message: "Project ID is required.",
       });
-
     }
 
     if (
-      !Array.isArray(
-        robotPosition
-      ) ||
+      !Array.isArray(robotPosition) ||
       robotPosition.length !== 2
     ) {
-
       return res.status(400).json({
         success: false,
-        message:
-          "Valid robot position is required."
+        message: "Valid robot position is required.",
       });
-
     }
 
-    const row =
-      Number(
-        robotPosition[0]
-      );
-
-    const col =
-      Number(
-        robotPosition[1]
-      );
+    const row = Number(robotPosition[0]);
+    const col = Number(robotPosition[1]);
 
     if (
       !Number.isInteger(row) ||
       !Number.isInteger(col)
     ) {
-
       return res.status(400).json({
         success: false,
         message:
-          "Robot position must contain valid grid coordinates."
+          "Robot position must contain valid grid coordinates.",
       });
-
     }
 
-    // ==============================
-    // FIND PROJECT
-    // ==============================
+    const validHeadings = [
+      "NORTH",
+      "EAST",
+      "SOUTH",
+      "WEST",
+    ];
 
-    const project =
-      await Project.findById(
-        projectId
-      );
+    const heading = validHeadings.includes(robotHeading)
+      ? robotHeading
+      : "NORTH";
+
+    const project = await Project.findById(projectId);
 
     if (!project) {
-
       return res.status(404).json({
         success: false,
-        message:
-          "Project not found."
+        message: "Project not found.",
       });
-
     }
 
-    // ==============================
-    // CHECK GRID BOUNDS
-    // ==============================
+    const grid = project.grid;
 
-    const grid =
-      project.grid;
+    if (
+      !Array.isArray(grid) ||
+      grid.length === 0 ||
+      !Array.isArray(grid[0])
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Project grid is invalid.",
+      });
+    }
 
     if (
       row < 0 ||
@@ -2186,99 +1566,786 @@ const updateRobotPosition = async (
       row >= grid.length ||
       col >= grid[0].length
     ) {
+      return res.status(400).json({
+        success: false,
+        message: "Robot position is outside the map.",
+      });
+    }
 
+    if (Number(grid[row][col]) === 1) {
       return res.status(400).json({
         success: false,
         message:
-          "Robot position is outside the map."
+          "Robot cannot be placed on an obstacle.",
       });
-
     }
 
-    // ==============================
-    // CHECK OBSTACLE
-    // ==============================
+    saveRobotPosition(
+      project,
+      robotId,
+      [row, col],
+      heading
+    );
 
-    if (
-      Number(grid[row][col]) === 1
-    ) {
+    state.coverageCurrentPosition = [row, col];
 
-      return res.status(400).json({
-        success: false,
-        message:
-          "Robot cannot be placed on an obstacle."
-      });
+    if (state.coverageRunning) {
+      if (!Array.isArray(state.coverageVisited)) {
+        state.coverageVisited = [];
+      }
 
+      const alreadyVisited =
+        state.coverageVisited.some(
+          (cell) =>
+            Array.isArray(cell) &&
+            Number(cell[0]) === row &&
+            Number(cell[1]) === col
+        );
+
+      if (!alreadyVisited) {
+        state.coverageVisited.push([row, col]);
+      }
+
+      if (state.coverageTotalCells > 0) {
+        state.coverageProgress = Math.min(
+          100,
+          Math.round(
+            (
+              state.coverageVisited.length /
+              state.coverageTotalCells
+            ) * 100
+          )
+        );
+      }
     }
-
-    // ==============================
-    // SAVE POSITION
-    // ==============================
-
-    project.robotPosition =
-      [row, col];
 
     await project.save();
 
     return res.json({
-
       success: true,
-
+      robotId,
       message:
         "Robot position updated successfully.",
-
-      robotPosition:
-        project.robotPosition
-
+      robotPosition: [row, col],
+      robotHeading: heading,
+      coverageProgress: state.coverageProgress,
+      coverageVisited: state.coverageVisited,
     });
-
   } catch (error) {
-
-    console.log(
-      "Update Robot Position Error:",
+    console.error(
+      `${robotId}: Update Robot Position Error:`,
       error
     );
 
     return res.status(500).json({
-
       success: false,
-
-      message:
-        "Failed to update robot position.",
-
-      error:
-        error.message
-
+      robotId,
+      message: "Failed to update robot position.",
+      error: error.message,
     });
+  }
+};
 
+// =====================================================
+// RESET COVERAGE
+// =====================================================
+
+const resetCoverage = async (req, res) => {
+  const robotId = getRobotId(req);
+
+  if (!robotId) {
+    return res.status(400).json({
+      success: false,
+      message: "robotId must be R1 or R2.",
+    });
   }
 
+  const state = getRobotState(robotId);
+  const { ip, port } = getRobotConfig(robotId);
+
+  try {
+    // Reset only the selected robot's coverage state.
+    state.coverageRunId =
+      (state.coverageRunId || 0) + 1;
+
+    if (state.coverageTimer) {
+      clearInterval(state.coverageTimer);
+      state.coverageTimer = null;
+    }
+
+    state.coverageRunning = false;
+    state.coveragePaused = false;
+    state.coverageWaitingForReplan = false;
+    state.coverageProgress = 0;
+    state.coveragePath = [];
+    state.coverageVisited = [];
+    state.coverageTargets = [];
+    state.coverageCurrentPosition = null;
+    state.coverageCurrentIndex = 0;
+    state.coverageTotalCells = 0;
+    state.lastCommand = "STOP";
+
+    // Stop only this robot's ESP32, if connected.
+    if (ip && state.connected) {
+      await axios.post(
+        `http://${ip}:${port}/command`,
+        { command: "STOP" },
+        { timeout: 5000 }
+      );
+    }
+
+    return res.json({
+      success: true,
+      robotId,
+      message:
+        `${robotId} coverage reset successfully.`,
+    });
+  } catch (error) {
+    console.error(
+      `${robotId}: Reset Coverage Error:`,
+      error.message
+    );
+
+    return res.status(500).json({
+      success: false,
+      robotId,
+      message:
+        "Coverage state was reset, but stopping the robot failed.",
+      error: error.message,
+    });
+  }
 };
 
-// ================================
+
+
+const handleHarpFailure = async (
+  failedRobotId,
+  reason = "Robot failure"
+) => {
+  if (!["R1", "R2"].includes(failedRobotId)) {
+    throw new Error("Invalid robotId");
+  }
+
+  const failedRobot = getRobotState(failedRobotId);
+  const survivorId = failedRobotId === "R1" ? "R2" : "R1";
+  const survivor = getRobotState(survivorId);
+
+  // Invalidate and stop the failed robot's current run.
+  failedRobot.coverageRunId =
+    (failedRobot.coverageRunId || 0) + 1;
+
+  if (failedRobot.coverageTimer) {
+    clearInterval(failedRobot.coverageTimer);
+    failedRobot.coverageTimer = null;
+  }
+
+  failedRobot.coverageRunning = false;
+  failedRobot.coveragePaused = true;
+  failedRobot.coverageWaitingForReplan = false;
+  failedRobot.lastCommand = "STOP";
+
+  // Attempt to stop the physical failed robot.
+  const config = getRobotConfig(failedRobotId);
+
+  if (config.ip && failedRobot.connected) {
+    try {
+      await axios.post(
+        `http://${config.ip}:${config.port}/command`,
+        { command: "STOP" },
+        { timeout: 2000 }
+      );
+
+      console.log(`[HARP] STOP sent to ${failedRobotId}.`);
+    } catch (error) {
+      console.warn(
+        `[HARP] Could not send STOP to ${failedRobotId}:`,
+        error.message
+      );
+    }
+  }
+
+  const cellKey = (cell) => {
+    if (!Array.isArray(cell) || cell.length !== 2) {
+      return null;
+    }
+
+    const row = Number(cell[0]);
+    const col = Number(cell[1]);
+
+    if (!Number.isInteger(row) || !Number.isInteger(col)) {
+      return null;
+    }
+
+    return `${row},${col}`;
+  };
+
+  const failedVisitedKeys = new Set(
+    (failedRobot.coverageVisited || [])
+      .map(cellKey)
+      .filter(Boolean)
+  );
+
+  const survivorVisitedKeys = new Set(
+    (survivor.coverageVisited || [])
+      .map(cellKey)
+      .filter(Boolean)
+  );
+
+  // Use assigned targets first. Fall back to the path if needed.
+  const plannedCells =
+    Array.isArray(failedRobot.coverageTargets) &&
+    failedRobot.coverageTargets.length > 0
+      ? failedRobot.coverageTargets
+      : failedRobot.coveragePath || [];
+
+  const existingQueue = Array.isArray(
+    survivor.harpTakeoverTargets
+  )
+    ? survivor.harpTakeoverTargets
+    : [];
+
+  const queuedKeys = new Set(
+    existingQueue.map(cellKey).filter(Boolean)
+  );
+
+  const remainingTargets = [];
+
+  for (const cell of plannedCells) {
+    const key = cellKey(cell);
+
+    if (
+      !key ||
+      failedVisitedKeys.has(key) ||
+      survivorVisitedKeys.has(key) ||
+      queuedKeys.has(key)
+    ) {
+      continue;
+    }
+
+    queuedKeys.add(key);
+
+    remainingTargets.push([
+      Number(cell[0]),
+      Number(cell[1]),
+    ]);
+  }
+
+  survivor.harpTakeoverTargets = [
+    ...existingQueue,
+    ...remainingTargets,
+  ];
+
+  console.log(
+    `[HARP] ${failedRobotId} failed: ${reason}. ` +
+    `${remainingTargets.length} new cells queued for ${survivorId}.`
+  );
+
+  // Start takeover immediately only when the survivor is idle.
+  // An active coverage run is not interrupted.
+  let takeoverStarted = false;
+  let takeoverError = null;
+
+  const projectId =
+    survivor.projectId || failedRobot.projectId;
+
+  if (
+    survivor.harpTakeoverTargets.length > 0 &&
+    !survivor.coverageRunning &&
+    projectId
+  ) {
+    try {
+      takeoverStarted = await replanHarpTakeover(
+        projectId,
+        survivorId
+      );
+    } catch (error) {
+      takeoverError = error.message;
+
+      console.error(
+        `[HARP] Could not start takeover for ${survivorId}:`,
+        error.message
+      );
+    }
+  } else if (
+    survivor.harpTakeoverTargets.length > 0 &&
+    !projectId
+  ) {
+    console.warn(
+      `[HARP] Takeover remains queued: no active project ID is available for ${survivorId}.`
+    );
+  }
+
+  return {
+    failedRobotId,
+    survivorId,
+    remainingCells: remainingTargets.length,
+    queuedCells: survivor.harpTakeoverTargets.length,
+    takeoverStarted,
+    reason,
+    ...(takeoverError ? { takeoverError } : {}),
+  };
+};
+
+
+
+
+
+
+const replanHarpTakeover = async (projectId, robotId) => {
+  if (!["R1", "R2"].includes(robotId)) {
+    return false;
+  }
+
+  const state = getRobotState(robotId);
+  const { ip, port } = getRobotConfig(robotId);
+  const failedRobotId = robotId === "R1" ? "R2" : "R1";
+  const failedRobot = getRobotState(failedRobotId);
+
+  if (
+    !Array.isArray(state.harpTakeoverTargets) ||
+    state.harpTakeoverTargets.length === 0
+  ) {
+    return false;
+  }
+
+  let project;
+
+  try {
+    project = await Project.findById(projectId);
+
+    if (
+      !project ||
+      !Array.isArray(project.grid) ||
+      project.grid.length === 0
+    ) {
+      console.error(
+        `[HARP] Cannot plan takeover for ${robotId}: project or grid unavailable.`
+      );
+      return false;
+    }
+
+    const currentPosition =
+      Array.isArray(state.coverageCurrentPosition) &&
+      state.coverageCurrentPosition.length === 2
+        ? state.coverageCurrentPosition.map(Number)
+        : getProjectRobotPosition(project, robotId);
+
+    if (
+      !currentPosition ||
+      currentPosition.length !== 2 ||
+      !currentPosition.every(Number.isInteger)
+    ) {
+      console.error(
+        `[HARP] Cannot plan takeover for ${robotId}: current position unavailable.`
+      );
+      return false;
+    }
+
+    // Stop any previous simulation run before replacing its path.
+    
+
+    const combinedVisited = [];
+    const visitedKeys = new Set();
+
+    const addVisited = (cells) => {
+      if (!Array.isArray(cells)) return;
+
+      for (const cell of cells) {
+        if (
+          !Array.isArray(cell) ||
+          cell.length !== 2
+        ) {
+          continue;
+        }
+
+        const row = Number(cell[0]);
+        const col = Number(cell[1]);
+
+        if (
+          !Number.isInteger(row) ||
+          !Number.isInteger(col)
+        ) {
+          continue;
+        }
+
+        const key = `${row},${col}`;
+
+        if (!visitedKeys.has(key)) {
+          visitedKeys.add(key);
+          combinedVisited.push([row, col]);
+        }
+      }
+    };
+
+    addVisited(state.coverageVisited);
+    addVisited(failedRobot.coverageVisited);
+
+    // Include cells the failed robot still needed to cover.
+    const takeoverTargets = state.harpTakeoverTargets;
+
+    const grid = project.grid.map((row) =>
+      row.map((cell) => Number(cell))
+    );
+
+    const plan = generateAdaptiveCoveragePath(
+      grid,
+      currentPosition,
+      combinedVisited
+    );
+
+    if (
+  !plan ||
+  !Array.isArray(plan.path) ||
+  plan.path.length === 0
+) {
+  // Keep queued work so a later retry can attempt it again.
+  state.harpTakeoverTargets = Array.isArray(
+    state.harpTakeoverTargets
+  )
+    ? state.harpTakeoverTargets
+    : [];
+
+  state.coverageRunning = false;
+  state.coveragePaused = true;
+  state.coverageWaitingForReplan = false;
+  state.lastCommand = "STOP";
+
+  console.error(
+    `[HARP] No takeover path could be generated for ${robotId}. ` +
+    `${state.harpTakeoverTargets.length} targets remain queued.`
+  );
+
+  return false;
+}
+
+    // Keep only valid, not-yet-visited targets.
+    const remainingTargets = [];
+    const targetKeys = new Set();
+
+    for (const cell of [
+      ...takeoverTargets,
+      ...(Array.isArray(plan.targets) ? plan.targets : []),
+    ]) {
+      if (!Array.isArray(cell) || cell.length !== 2) {
+        continue;
+      }
+
+      const row = Number(cell[0]);
+      const col = Number(cell[1]);
+
+      if (
+        !Number.isInteger(row) ||
+        !Number.isInteger(col) ||
+        row < 0 ||
+        col < 0 ||
+        row >= grid.length ||
+        col >= grid[0].length
+      ) {
+        continue;
+      }
+
+      const key = `${row},${col}`;
+
+      if (
+        visitedKeys.has(key) ||
+        targetKeys.has(key) ||
+        Number(grid[row][col]) !== 0
+      ) {
+        continue;
+      }
+
+      targetKeys.add(key);
+      remainingTargets.push([row, col]);
+    }
+
+    if (remainingTargets.length === 0) {
+  // Include the survivor's current cell in the coverage history.
+  const completedKeys = new Set(visitedKeys);
+
+  completedKeys.add(
+    `${currentPosition[0]},${currentPosition[1]}`
+  );
+
+  // Identify free grid cells not yet recorded as covered.
+  const uncoveredCells = [];
+
+  for (let row = 0; row < grid.length; row++) {
+    for (let col = 0; col < grid[row].length; col++) {
+      if (
+        Number(grid[row][col]) !== 0 ||
+        completedKeys.has(`${row},${col}`)
+      ) {
+        continue;
+      }
+
+      uncoveredCells.push([row, col]);
+    }
+  }
+
+  if (uncoveredCells.length > 0) {
+    // Retain the work instead of falsely reporting completion.
+    state.harpTakeoverTargets = uncoveredCells;
+    state.coverageRunning = false;
+    state.coveragePaused = true;
+    state.lastCommand = "STOP";
+
+    console.warn(
+      `[HARP] ${robotId} has ${uncoveredCells.length} ` +
+      "uncovered free cells. Takeover is not complete."
+    );
+
+    return false;
+  }
+
+  state.harpTakeoverTargets = [];
+  state.coverageVisited = combinedVisited;
+  state.coverageRunning = false;
+  state.coveragePaused = false;
+  state.coverageProgress = 100;
+  state.lastCommand = "STOP";
+
+  console.log(
+    `[HARP] ${robotId} has no uncovered free grid cells.`
+  );
+
+  return true;
+}
+
+    
+    // Preserve the complete planner-generated route.
+    // Removing intermediate cells can create non-adjacent moves
+    // that the ESP32 rejects.
+    const takeoverPath = plan.path.map((cell) => [
+      Number(cell[0]),
+      Number(cell[1]),
+    ]);
+
+    const isValidCell = ([row, col]) =>
+      Number.isInteger(row) &&
+      Number.isInteger(col) &&
+      row >= 0 &&
+      col >= 0 &&
+      row < grid.length &&
+      col < grid[row].length &&
+      Number(grid[row][col]) === 0;
+
+    // The route must begin at the survivor's actual current position.
+    if (
+      takeoverPath.length === 0 ||
+      takeoverPath[0][0] !== currentPosition[0] ||
+      takeoverPath[0][1] !== currentPosition[1]
+    ) {
+      console.error(
+        `[HARP] Generated route does not begin at ${robotId}'s current position.`
+      );
+      return false;
+    }
+
+    // Validate every cell and ensure each movement is to an
+    // adjacent grid cell. Keep the route unchanged if valid.
+    let validRoute = true;
+
+    for (let i = 0; i < takeoverPath.length; i++) {
+      const cell = takeoverPath[i];
+
+      if (!isValidCell(cell)) {
+        validRoute = false;
+        break;
+      }
+
+      if (i > 0) {
+        const previous = takeoverPath[i - 1];
+        const distance =
+          Math.abs(cell[0] - previous[0]) +
+          Math.abs(cell[1] - previous[1]);
+
+        if (distance !== 1) {
+          validRoute = false;
+          break;
+        }
+      }
+    }
+
+    if (!validRoute) {
+      console.error(
+        `[HARP] Generated takeover route is invalid or non-adjacent for ${robotId}.`
+      );
+      return false;
+    }
+
+    // Confirm that the route actually visits every remaining target.
+    // Every takeover target must be present in the route.
+const routeKeys = new Set(
+  takeoverPath.map(([row, col]) => `${row},${col}`)
+);
+
+const missingTargets = remainingTargets.filter(
+  ([row, col]) => !routeKeys.has(`${row},${col}`)
+);
+
+if (missingTargets.length > 0) {
+  console.error(
+    `[HARP] Cannot start takeover for ${robotId}: ` +
+    `${missingTargets.length} targets are missing from the route.`
+  );
+
+  console.error(
+    "[HARP] Missing targets:",
+    JSON.stringify(missingTargets)
+  );
+
+  // Preserve the queue so the takeover can be retried.
+  state.harpTakeoverTargets = [
+    ...new Map(
+      [
+        ...state.harpTakeoverTargets,
+        ...missingTargets,
+      ].map(([row, col]) => [
+        `${row},${col}`,
+        [row, col],
+      ])
+    ).values(),
+  ];
+
+  return false;
+}
+
+    const filteredPath = takeoverPath;
+
+    // Only replace the current run after the takeover route
+// has passed all validation checks.
+if (state.coverageTimer) {
+  clearInterval(state.coverageTimer);
+  state.coverageTimer = null;
+}
+
+state.coverageRunId = (state.coverageRunId || 0) + 1;
+const runId = state.coverageRunId;
+
+    state.coveragePath = filteredPath;
+    state.coverageCurrentIndex = 0;
+    state.coverageCurrentPosition = currentPosition.map(Number);
+    state.coverageVisited = combinedVisited;
+    state.coverageTargets = remainingTargets;
+    state.coverageTotalCells =
+      combinedVisited.length + remainingTargets.length;
+    state.coverageProgress =
+      state.coverageTotalCells > 0
+        ? Math.min(
+            100,
+            Math.round(
+              (combinedVisited.length / state.coverageTotalCells) * 100
+            )
+          )
+        : 0;
+    state.coverageRunning = true;
+    state.coveragePaused = false;
+    state.coverageWaitingForReplan = false;
+    state.lastCommand = "COVERAGE";
+
+    saveRobotPosition(project, robotId, currentPosition);
+    await project.save();
+
+    // REAL ROBOT: send the takeover path directly to the surviving ESP32.
+    if (ip && state.connected) {
+      const selectedHeading =
+        project.robotHeadings?.[robotId] ||
+        project.robotHeading ||
+        "NORTH";
+
+      try {
+        const response = await axios.post(
+          `http://${ip}:${port}/coverage`,
+          {
+            projectId,
+            robotId,
+            path: filteredPath,
+            start: currentPosition,
+            heading: selectedHeading,
+            totalCells: state.coverageTotalCells,
+            action: "restart",
+          },
+          { timeout: 10000 }
+        );
+
+        // Don't overwrite a newer run that started during the request.
+        if (state.coverageRunId !== runId) {
+          return false;
+        }
+
+        state.mode = "Real Robot";
+        state.connected = true;
+        state.harpTakeoverTargets = [];
+
+        console.log(
+          `[HARP] ${robotId} accepted physical takeover path: ` +
+          `${remainingTargets.length} remaining cells.`
+        );
+
+        console.log("[HARP] ESP32 response:", response.data);
+
+        return true;
+      } catch (error) {
+        if (state.coverageRunId === runId) {
+          state.coverageRunning = false;
+          state.coveragePaused = true;
+          state.lastCommand = "STOP";
+        }
+
+        console.error(
+          `[HARP] Failed to send takeover path to ${robotId}:`,
+          error.message
+        );
+
+        return false;
+      }
+    }
+
+    // SIMULATION: preserve the existing simulation workflow.
+    state.mode = "Simulation";
+    state.connected = false;
+    state.harpTakeoverTargets = [];
+
+    simulateCoverageMovement(projectId, robotId, runId);
+
+    console.log(
+      `[HARP] ${robotId} started simulated takeover: ` +
+      `${remainingTargets.length} remaining cells.`
+    );
+
+    return true;
+  } catch (error) {
+    console.error(
+      `[HARP] Takeover planning failed for ${robotId}:`,
+      error.message
+    );
+
+    state.coverageRunning = false;
+    state.coveragePaused = true;
+    state.lastCommand = "STOP";
+
+    return false;
+  }
+};
+
+
+// =====================================================
 // EXPORT
-// ================================
+// =====================================================
 
 module.exports = {
-
   connectRobot,
-
   sendCommand,
-
   sendCoveragePath,
-
   sendAdaptiveCoveragePathToRobot,
-
   stopCoverage,
-
   getRobotStatus,
-
   reportMovement,
-
   updateRobotPosition,
-
   updateCoverageProgress,
-
+  resetCoverage,
   getCoverageStatus,
-
+   handleHarpFailure,
+   replanHarpTakeover
 };
+

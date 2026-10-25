@@ -1,1417 +1,1019 @@
+
 import { useLocation, useParams } from "react-router-dom";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import axios from "axios";
+
+const API = "http://localhost:5000/api";
+const ROBOT_IDS = ["R1", "R2"];
+
+const createRobotState = () => ({
+  status: "Checking...",
+  connected: false,
+  mode: "Simulation",
+  lastCommand: "STOP",
+  position: null,
+  connecting: false,
+  commandLoading: false,
+  coveragePath: [],
+  coverageVisited: [],
+  coverageRunning: false,
+  coveragePaused: false,
+  coverageWaitingForReplan: false,
+  coverageProgress: 0,
+  coverageComplete: false,
+  loadingPath: false,
+});
+
 function MapEditor() {
-const location = useLocation();
-const { id } = useParams();
+  const location = useLocation();
+  const { id } = useParams();
 
-const {
-  grid,
-  projectName,
-  actualLength,
-  actualWidth,
-} = location.state || {};
+  const {
+    grid,
+    projectName,
+    actualLength,
+    actualWidth,
+  } = location.state || {};
 
-const projectId = id || location.state?.projectId;
-  // =====================================================
-  // BASIC STATE
-  // =====================================================
-  const [currentGrid, setCurrentGrid] =
-    useState(grid || []);
-
-  const [loading, setLoading] =
-    useState(false);
-  // =====================================================
-  // ROBOT COMMUNICATION
-  // =====================================================
-  const [robotStatus, setRobotStatus] =
-    useState({
-      connected: false,
-      mode: "Simulation",
-      lastCommand: "STOP",
-    });
-
-  const [robotConnecting, setRobotConnecting] =
-    useState(false);
-
-  const [robotCommandLoading, setRobotCommandLoading] =
-    useState(false);
+  const projectId = id || location.state?.projectId;
 
   // =====================================================
-  // LIVE SENSOR DATA
+  // GENERAL STATE
   // =====================================================
 
-  const [sensorData, setSensorData] =
-    useState({
-      ultrasonic: null,
-      gas: null,
-      temperature: null,
-    });
+  const [currentGrid, setCurrentGrid] = useState(grid || []);
+  const [loading, setLoading] = useState(false);
 
-  const [sensorConnected, setSensorConnected] =
-    useState(false);
+  const [activeRobotId, setActiveRobotId] = useState("R1");
 
-  const [lastSensorUpdate, setLastSensorUpdate] =
+  const [robots, setRobots] = useState({
+    R1: createRobotState(),
+    R2: createRobotState(),
+  });
+
+  const updateRobot = useCallback((robotId, updates) => {
+    setRobots((previous) => ({
+      ...previous,
+      [robotId]: {
+        ...previous[robotId],
+        ...updates,
+      },
+    }));
+  }, []);
+
+  const activeRobot = robots[activeRobotId];
+
+  // =====================================================
+  // AREA DIMENSIONS
+  // =====================================================
+
+  const [areaLength, setAreaLength] = useState(actualLength || "");
+  const [areaWidth, setAreaWidth] = useState(actualWidth || "");
+
+  const [coordinateMode, setCoordinateMode] = useState(false);
+
+  const [leftDistance, setLeftDistance] = useState("");
+  const [rightDistance, setRightDistance] = useState("");
+  const [frontDistance, setFrontDistance] = useState("");
+  const [backDistance, setBackDistance] = useState("");
+
+  // =====================================================
+  // OPERATION MODE
+  // =====================================================
+
+  const [operationMode, setOperationMode] = useState("coverage");
+
+  // =====================================================
+  // RESCUE MODE — WEBSITE ONLY
+  // =====================================================
+
+  const [pointA, setPointA] = useState(null);
+  const [pointB, setPointB] = useState(null);
+  const [rescuePath, setRescuePath] = useState([]);
+  const [visited, setVisited] = useState([]);
+  const [explanation, setExplanation] = useState("");
+
+  const [cellSensorReadings, setCellSensorReadings] = useState([]);
+
+  // =====================================================
+  // SHARED ENVIRONMENT DATA
+  // =====================================================
+
+  const [sensorData, setSensorData] = useState({
+  ultrasonic: null,
+  gas: null,
+  temperature: null,
+  humidity: null,
+});
+
+  const [sensorConnected, setSensorConnected] = useState(false);
+  const [lastSensorUpdate, setLastSensorUpdate] = useState(null);
+
+  const [hazards, setHazards] = useState([]);
+  const [obstacles, setObstacles] = useState([]);
+  const [addingObstacle, setAddingObstacle] = useState(false);
+  const [selectedObstacleDistance, setSelectedObstacleDistance] =
     useState(null);
 
   // =====================================================
-  // COVERAGE
+  // FETCH SHARED ENVIRONMENT
   // =====================================================
 
-  const [coveragePath, setCoveragePath] =
-  useState([]);
-
-const [coverageVisited, setCoverageVisited] =
-  useState([]);
-
-const [coverageRunning, setCoverageRunning] =
-  useState(false);
-
-const [coveragePaused, setCoveragePaused] =
-  useState(false);
-
-const [coverageProgress, setCoverageProgress] =
-  useState(0);
-
-const [coverageWaitingForReplan, setCoverageWaitingForReplan] =
-  useState(false);
-
-const [coverageComplete, setCoverageComplete] =
-  useState(false);
-
-  // =====================================================
-  // REAL WORLD AREA
-  // =====================================================
-
-  const [areaLength, setAreaLength] =
-  useState(actualLength || "");
-
-const [areaWidth, setAreaWidth] =
-  useState(actualWidth || "");
-
-  // =====================================================
-  // ROBOT POSITION
-  // =====================================================
-
-  const [robotPosition, setRobotPosition] =
-    useState(null);
-
-  const [coordinateMode, setCoordinateMode] =
-    useState(false);
-
-  const [leftDistance, setLeftDistance] =
-    useState("");
-
-  const [rightDistance, setRightDistance] =
-    useState("");
-
-  const [frontDistance, setFrontDistance] =
-    useState("");
-
-  const [backDistance, setBackDistance] =
-    useState("");
-
-  // =====================================================
-  // ROBOT OPERATION MODE
-  // =====================================================
-
-  const [operationMode, setOperationMode] =
-    useState("coverage");
-
-  // =====================================================
-  // RESCUE POINTS
-  // =====================================================
-
-  const [pointA, setPointA] =
-    useState(null);
-
-  const [pointB, setPointB] =
-    useState(null);
-
-  const [rescuePath, setRescuePath] =
-    useState([]);
-
-  const [visited, setVisited] =
-    useState([]);
-
-  const [explanation, setExplanation] =
-    useState("");
-
-  // =====================================================
-  // HAZARDS
-  // =====================================================
-
-  const [hazards, setHazards] =
-    useState([]);
-
-  // =====================================================
-  // OBSTACLES
-  // =====================================================
-
-  const [obstacles, setObstacles] =
-    useState([]);
-
-    const [addingObstacle, setAddingObstacle] =
-  useState(false);
-
-const [selectedObstacleDistance, setSelectedObstacleDistance] =
-  useState(null);
-
-  // =====================================================
-  // RECEIVE LIVE ENVIRONMENT FROM ROBOT
-  // =====================================================
-
-  const fetchEnvironmentMap = async () => {
-
-    if (!projectId) {
-
-      console.warn(
-        "No projectId available. Cannot fetch sensor map."
-      );
-
-      return;
-    }
+  const fetchEnvironmentMap = useCallback(async () => {
+    if (!projectId) return;
 
     try {
+      const res = await axios.get(`${API}/sensors/map/${projectId}`);
 
-      const res = await axios.get(
-        
-  `http://localhost:5000/api/sensors/map/${projectId}`
-      );
+      if (!res.data?.success) return;
 
-      if (!res.data.success) {
-        return;
+      if (Array.isArray(res.data.grid)) {
+        setCurrentGrid(res.data.grid);
       }
 
-      // ==============================================
-      // UPDATE GRID
-      // ==============================================
-
-      if (res.data.grid) {
-
-        setCurrentGrid(
-          res.data.grid
-        );
-
+      if (Array.isArray(res.data.hazards)) {
+        setHazards(res.data.hazards);
       }
 
-      // ==============================================
-      // UPDATE HAZARDS
-      // ==============================================
-
-      if (res.data.hazards) {
-
-        setHazards(
-          res.data.hazards
-        );
-
+      if (Array.isArray(res.data.obstacles)) {
+        setObstacles(res.data.obstacles);
       }
-
-      // ==============================================
-      // UPDATE OBSTACLES
-      // ==============================================
-
-      // ==============================================
-// UPDATE OBSTACLES
-// ==============================================
-
-if (
-  res.data.obstacles &&
-  res.data.obstacles.length > 0
-) {
-  setObstacles(
-    res.data.obstacles
-  );
-}
-
-      // ==============================================
-      // UPDATE ROBOT POSITION
-      // ==============================================
-
-      if (
-  Array.isArray(res.data.robotPosition) &&
-  res.data.robotPosition.length === 2
-) {
-  setRobotPosition(
-    res.data.robotPosition
-  );
-}
-
-      // ==============================================
-      // UPDATE SENSOR DATA
-      // ==============================================
 
       if (res.data.sensorData) {
+  setSensorData((previous) => ({
+    ...previous,
+    ...res.data.sensorData,
+  }));
+}
 
-        setSensorData(
-          res.data.sensorData
-        );
-
-      }
-
+setCellSensorReadings(
+  Array.isArray(res.data.cellSensorReadings)
+    ? res.data.cellSensorReadings
+    : []
+);
       setSensorConnected(true);
-
-      setLastSensorUpdate(
-        new Date()
-      );
-
+      setLastSensorUpdate(new Date());
     } catch (error) {
-
-      console.error(
-        "Environment map error:",
-        error
-      );
-
+      console.error("Environment map error:", error);
       setSensorConnected(false);
-
     }
-  };
-
-  // =====================================================
-  // LIVE SENSOR POLLING
-  // =====================================================
-
-  useEffect(() => {
-  if (!projectId) {
-    return;
-  }
-
-  fetchCoverageStatus();
-
-  const interval = setInterval(() => {
-    fetchCoverageStatus();
-  }, 2000);
-
-  return () => {
-    clearInterval(interval);
-  };
-}, [projectId]);
-
-  useEffect(() => {
-
-    if (!projectId) {
-
-      console.warn(
-        "MapEditor started without projectId."
-      );
-
-      return;
-    }
-
-    // Fetch immediately
-    fetchEnvironmentMap();
-
-    // Fetch every 2 seconds
-    const interval =
-      setInterval(
-        fetchEnvironmentMap,
-        2000
-      );
-
-    return () => {
-
-      clearInterval(interval);
-
-    };
-
   }, [projectId]);
 
+  
+  const [harpStatus, setHarpStatus] = useState({
+    R1: { status: "UNKNOWN", failureReason: null },
+    R2: { status: "UNKNOWN", failureReason: null },
+  });
 
- // =====================================================
-// FETCH COVERAGE STATUS
-// =====================================================
+  const [harpLoading, setHarpLoading] = useState(false);
+  const [harpError, setHarpError] = useState("");
+  const [simulatingFailure, setSimulatingFailure] = useState(null);
+  const [lastTakeoverResult, setLastTakeoverResult] = useState(null);
 
-const fetchCoverageStatus = async () => {
+  // =====================================================
+  // FETCH STATUS FOR ONE ROBOT
+  // =====================================================
+
+  const fetchRobotStatus = useCallback(
+    async (robotId) => {
+      try {
+        const res = await axios.get(
+          `${API}/robot/status?robotId=${robotId}`
+        );
+
+        if (!res.data?.success || !res.data.robotStatus) return;
+
+        const status = res.data.robotStatus;
+
+        updateRobot(robotId, {
+          connected: Boolean(status.connected),
+          status: status.connected
+            ? "Connected"
+            : status.mode === "Simulation"
+            ? "Simulation"
+            : "Disconnected",
+          mode: status.mode || "Simulation",
+          lastCommand: status.lastCommand || "STOP",
+        });
+      } catch (error) {
+        console.error(`${robotId} status error:`, error);
+
+        updateRobot(robotId, {
+          status: "Backend Offline",
+          connected: false,
+        });
+      }
+    },
+    [updateRobot]
+  );
+
+  
+ const fetchHarpStatus = useCallback(async () => {
   try {
-    const res = await axios.get(
-      "http://localhost:5000/api/robot/coverage-status"
-    );
+    const response = await axios.get(`${API}/harp/status`);
+    const data = response.data;
 
-    if (!res.data?.success) {
-      return;
+    if (!data?.success || !data?.robots) {
+      throw new Error("Invalid HARP status response");
     }
 
-    setCoverageRunning(
-      res.data.coverageRunning || false
-    );
+    setHarpStatus((previous) => {
+      const updated = { ...previous };
 
-    setCoveragePaused(
-  res.data.coveragePaused || false
-);
+      ROBOT_IDS.forEach((robotId) => {
+        const robot = data.robots[robotId];
 
-setCoverageWaitingForReplan(
-  res.data.coverageWaitingForReplan || false
-);
+        if (robot) {
+          updated[robotId] = {
+            ...previous[robotId],
+            ...robot,
+            status: String(
+  robot.state ?? robot.status ?? previous[robotId].status
+).toUpperCase(),
+            failureReason:
+              robot.failureReason ?? robot.reason ?? null,
+          };
+        }
+      });
 
-setCoverageProgress(
-  res.data.coverageProgress || 0
-);
+      return updated;
+    });
 
-    setCoverageVisited(
-      res.data.coverageVisited || []
-    );
-
-    // -----------------------------------------------
-    // UPDATE COVERAGE PATH
-    // -----------------------------------------------
-    // Only replace the frontend path when the backend
-    // actually has a path.
-    //
-    // This prevents the polling request from replacing
-    // a newly generated path with [] before coverage
-    // has been started.
-
-    if (
-      Array.isArray(res.data.coveragePath) &&
-      res.data.coveragePath.length > 0
-    ) {
-      setCoveragePath(
-        res.data.coveragePath
-      );
-    }
-
-    // -----------------------------------------------
-    // Update robot position from backend
-    // -----------------------------------------------
-
-    if (
-      Array.isArray(res.data.currentPosition) &&
-      res.data.currentPosition.length === 2
-    ) {
-      setRobotPosition(
-        res.data.currentPosition
-      );
-    }
-
-    // -----------------------------------------------
-    // Detect completion
-    // -----------------------------------------------
-
-    setCoverageComplete(
-      res.data.complete || false
-    );
-
+    setHarpError("");
   } catch (error) {
-    console.error(
-      "Coverage status error:",
-      error
+    setHarpError(
+      error.response?.data?.message ||
+        "Unable to retrieve HARP status"
     );
+  }
+}, []);
+
+
+const simulateHarpFailure = async (robotId) => {
+  if (simulatingFailure) return;
+
+  const reason = "Simulated failure from website";
+
+  setSimulatingFailure(robotId);
+  setHarpError("");
+  setLastTakeoverResult(null);
+
+  try {
+    const response = await axios.post(`${API}/harp/failure`, {
+      robotId,
+      reason,
+    });
+
+    if (!response.data?.success) {
+      throw new Error(
+        response.data?.message ||
+          "Failure simulation was unsuccessful"
+      );
+    }
+
+    const result =
+      response.data.result ||
+      response.data.takeover ||
+      response.data;
+
+    setLastTakeoverResult({
+      failedRobotId: result.failedRobotId || robotId,
+      survivorId:
+        result.survivorId ||
+        (robotId === "R1" ? "R2" : "R1"),
+      takeoverStarted: result.takeoverStarted ?? null,
+      remainingCells: result.remainingCells ?? null,
+      queuedCells: result.queuedCells ?? null,
+      reason: result.reason || reason,
+      takeoverError: result.takeoverError || null,
+    });
+
+    await fetchHarpStatus();
+    await Promise.all(
+      ROBOT_IDS.map((id) => fetchCoverageStatus(id))
+    );
+  } catch (error) {
+    console.error("HARP failure simulation error:", error);
+
+    setHarpError(
+      error.response?.data?.message ||
+        error.message ||
+        "Unable to simulate HARP failure"
+    );
+  } finally {
+    setSimulatingFailure(null);
   }
 };
 
   // =====================================================
-  // ROBOT CONNECTION
+  // FETCH COVERAGE STATUS FOR ONE ROBOT
   // =====================================================
 
-  const connectRobot = async () => {
-
-    try {
-
-      setRobotConnecting(true);
-
-      const res = await axios.get(
-        "http://localhost:5000/api/robot/connect"
-      );
-
-      if (res.data.robotStatus) {
-
-        setRobotStatus(
-          res.data.robotStatus
+  const fetchCoverageStatus = useCallback(
+    async (robotId) => {
+      try {
+        const res = await axios.get(
+          `${API}/robot/coverage-status?robotId=${robotId}`
         );
 
-      }
+        if (!res.data?.success) return;
 
-      console.log(
-        "Robot connection:",
-        res.data
-      );
+        const data = res.data;
 
-    } catch (error) {
+        const updates = {
+          coverageRunning: data.coverageRunning || false,
+          coveragePaused: data.coveragePaused || false,
+          coverageWaitingForReplan:
+            data.coverageWaitingForReplan || false,
+          coverageProgress: data.coverageProgress || 0,
+          coverageVisited: data.coverageVisited || [],
+          coverageComplete: data.complete || false,
+        };
 
-      console.error(
-        "Robot connection error:",
-        error
-      );
-
-      setRobotStatus({
-
-        connected: false,
-
-        mode: "Simulation",
-
-        lastCommand: "STOP",
-
-      });
-
-    } finally {
-
-      setRobotConnecting(false);
-
-    }
-  };
-
-  // =====================================================
-  // SEND ROBOT COMMAND
-  // =====================================================
-
-  const sendRobotCommand = async (
-    command
-  ) => {
-
-    if (robotCommandLoading) {
-      return;
-    }
-
-    try {
-
-      setRobotCommandLoading(true);
-
-      const res = await axios.post(
-        "http://localhost:5000/api/robot/send-command",
-        {
-          command,
-          projectId,
+        // An empty backend path should not erase a newly generated path
+        // before it has been sent to the backend.
+        if (
+          Array.isArray(data.coveragePath) &&
+          data.coveragePath.length > 0
+        ) {
+          updates.coveragePath = data.coveragePath;
         }
-      );
 
-      if (res.data.robotStatus) {
+        if (
+          Array.isArray(data.currentPosition) &&
+          data.currentPosition.length === 2
+        ) {
+          updates.position = data.currentPosition;
+        }
 
-        setRobotStatus(
-          res.data.robotStatus
-        );
-
+        updateRobot(robotId, updates);
+      } catch (error) {
+        console.error(`${robotId} coverage status error:`, error);
       }
+    },
+    [updateRobot]
+  );
 
-      console.log(
-        "Robot command:",
-        command,
-        res.data
-      );
+  // =====================================================
+  // POLLING
+  // =====================================================
 
-    } catch (error) {
+  useEffect(() => {
+    if (!projectId) return;
 
-      console.error(
-        "Robot command error:",
-        error
-      );
+    fetchEnvironmentMap();
 
-    } finally {
-
-      setRobotCommandLoading(false);
-
-    }
-  };
-
-
-  // File: frontend/src/pages/MapEditor.jsx
-
-const saveRobotPosition = async (position) => {
-
-  try {
-
-    const res = await axios.post(
-      "http://localhost:5000/api/robot/position",
-      {
-        projectId,
-        robotPosition: position
-      }
+    const environmentInterval = setInterval(
+      fetchEnvironmentMap,
+      2000
     );
 
+    return () => clearInterval(environmentInterval);
+  }, [projectId, fetchEnvironmentMap]);
 
-    if (!res.data.success) {
+  useEffect(() => {
+    ROBOT_IDS.forEach((robotId) => {
+      fetchRobotStatus(robotId);
+      fetchCoverageStatus(robotId);
+    });
+
+    const statusInterval = setInterval(() => {
+      ROBOT_IDS.forEach((robotId) => {
+        fetchRobotStatus(robotId);
+        fetchCoverageStatus(robotId);
+      });
+    }, 2000);
+
+    return () => clearInterval(statusInterval);
+  }, [fetchRobotStatus, fetchCoverageStatus]);
+
+  
+  useEffect(() => {
+  fetchHarpStatus();
+
+  const interval = setInterval(fetchHarpStatus, 2000);
+
+  return () => clearInterval(interval);
+}, [fetchHarpStatus]);
+
+  // =====================================================
+  // CONNECT ONE ROBOT
+  // =====================================================
+
+  const connectRobot = async (robotId) => {
+    updateRobot(robotId, { connecting: true });
+
+    try {
+      const res = await axios.get(
+        `${API}/robot/connect?robotId=${robotId}`
+      );
+
+      const status = res.data.robotStatus;
+
+      if (status) {
+        updateRobot(robotId, {
+          connected: Boolean(status.connected),
+          status: status.connected
+            ? "Connected"
+            : status.mode === "Simulation"
+            ? "Simulation"
+            : "Disconnected",
+          mode: status.mode || "Simulation",
+          lastCommand: status.lastCommand || "STOP",
+        });
+      }
+
+      alert(`${robotId}: ${res.data.message || "Connection request completed."}`);
+    } catch (error) {
+      console.error(`${robotId} connection error:`, error);
+
+      updateRobot(robotId, {
+        connected: false,
+        status: "Disconnected",
+      });
+
+      alert(`Failed to connect ${robotId}. Check its IP and backend.`);
+    } finally {
+      updateRobot(robotId, { connecting: false });
+    }
+  };
+
+  // =====================================================
+  // MANUAL COMMAND FOR ONE ROBOT
+  // =====================================================
+
+  const sendRobotCommand = async (robotId, command) => {
+    if (robots[robotId].commandLoading) return;
+
+    updateRobot(robotId, { commandLoading: true });
+
+    try {
+      const res = await axios.post(`${API}/robot/send-command`, {
+        robotId,
+        command,
+        projectId,
+      });
+
+      const status = res.data.robotStatus;
+
+      updateRobot(robotId, {
+        lastCommand: command,
+        connected: Boolean(status?.connected),
+        status: res.data.simulation
+          ? "Simulation"
+          : status?.connected
+          ? "Connected"
+          : "Disconnected",
+        mode: status?.mode || (res.data.simulation ? "Simulation" : ""),
+      });
+    } catch (error) {
+      console.error(`${robotId} command error:`, error);
+
+      updateRobot(robotId, {
+        status: "Disconnected",
+        connected: false,
+      });
+
+      alert(`Failed to send ${command} to ${robotId}.`);
+    } finally {
+      updateRobot(robotId, { commandLoading: false });
+    }
+  };
+
+  // =====================================================
+  // SAVE POSITION FOR ONE ROBOT
+  // =====================================================
+
+  const saveRobotPosition = async (robotId, position) => {
+    try {
+      const res = await axios.post(`${API}/robot/position`, {
+        projectId,
+        robotId,
+        robotPosition: position,
+      });
+
+      if (!res.data?.success) {
+        alert(res.data?.message || "Failed to save robot position.");
+        return false;
+      }
+
+      updateRobot(robotId, {
+        position: res.data.robotPosition || position,
+      });
+
+      return true;
+    } catch (error) {
+      console.error("Save robot position error:", error);
 
       alert(
-        res.data.message ||
-        "Failed to save robot position."
+        error.response?.data?.message ||
+          "Failed to save robot position."
       );
 
       return false;
-
     }
-
-
-    setRobotPosition(
-      res.data.robotPosition
-    );
-
-    return true;
-
-
-  } catch (error) {
-
-    console.log(
-      "Save Robot Position Error:",
-      error
-    );
-
-
-    alert(
-      error.response?.data?.message ||
-      "Failed to save robot position."
-    );
-
-
-    return false;
-
-  }
-
-};
+  };
 
   // =====================================================
-  // ROBOT CLICK
+  // MAP CLICK / ROBOT POSITION
   // =====================================================
 
-  // File: frontend/src/pages/MapEditor.jsx
+  const handleRobotClick = async (i, j) => {
+    if (currentGrid[i]?.[j] === 1) return;
 
-// =====================================================
-// ROBOT CLICK
-// =====================================================
+    const saved = await saveRobotPosition(activeRobotId, [i, j]);
 
-const handleRobotClick = async (i, j) => {
-  if (currentGrid[i][j] === 1) {
-    return;
-  }
-
-  const saved = await saveRobotPosition([i, j]);
-
-  if (saved) {
-    console.log("Robot position:", [i, j]);
-  }
-};
-  // =====================================================
-  // RESCUE POINT CLICK
-  // =====================================================
-
-  const handleRescueClick = (
-    i,
-    j
-  ) => {
-
-    if (
-      currentGrid[i][j] === 1
-    ) {
-      return;
+    if (saved) {
+      setCoordinateMode(false);
     }
+  };
+
+  const handleRescueClick = (i, j) => {
+    if (currentGrid[i]?.[j] === 1) return;
 
     if (!pointA) {
-
-      setPointA([
-        i,
-        j,
-      ]);
-
+      setPointA([i, j]);
       return;
     }
 
     if (!pointB) {
-
-      setPointB([
-        i,
-        j,
-      ]);
-
+      setPointB([i, j]);
       return;
     }
 
-    setPointA([
-      i,
-      j,
-    ]);
-
+    setPointA([i, j]);
     setPointB(null);
-
     setRescuePath([]);
-
     setVisited([]);
-
     setExplanation("");
   };
 
-  // =====================================================
-  // GRID CLICK
-  // =====================================================
-const handleCellClick = async (i, j) => {
-  // =====================================================
-  // IGNORE WALL CELLS
-  // =====================================================
+  const handleCellClick = async (i, j) => {
+    if (currentGrid[i]?.[j] === 1) return;
 
-  if (currentGrid[i][j] === 1) {
-    return;
-  }
+    const position = robots[activeRobotId].position;
 
-  // =====================================================
-  // TEST OBSTACLE PLACEMENT MODE
-  // =====================================================
+    if (addingObstacle) {
+      if (!position) {
+        alert(`Set ${activeRobotId}'s position first.`);
+        return;
+      }
 
-  if (addingObstacle) {
-    if (!robotPosition) {
-      alert("Set robot position first.");
-      return;
-    }
+      if (position[0] === i && position[1] === j) {
+        alert("Cannot place an obstacle on the selected robot.");
+        return;
+      }
 
-    // Do not place obstacle on robot
-    if (
-      i === robotPosition[0] &&
-      j === robotPosition[1]
-    ) {
-      alert("Cannot place an obstacle on the robot.");
-      return;
-    }
+      if (obstacles.some((o) => o[0] === i && o[1] === j)) {
+        alert("This cell is already an obstacle.");
+        return;
+      }
 
-    // Do not place duplicate obstacle
-    const alreadyObstacle = obstacles.some(
-      (obstacle) =>
-        obstacle[0] === i &&
-        obstacle[1] === j
-    );
+      const distance = Math.hypot(
+        i - position[0],
+        j - position[1]
+      );
 
-    if (alreadyObstacle) {
-      alert("This cell is already an obstacle.");
-      return;
-    }
-
-    // ===================================================
-    // CALCULATE DISTANCE FROM ROBOT
-    // ===================================================
-
-    const rowDifference =
-      i - robotPosition[0];
-
-    const columnDifference =
-      j - robotPosition[1];
-
-    const distance = Math.sqrt(
-      Math.pow(rowDifference, 2) +
-        Math.pow(columnDifference, 2)
-    );
-
-    try {
-      // =================================================
-      // SAVE OBSTACLE TO BACKEND
-      // =================================================
-
-      const res = await axios.post(
-        "http://localhost:5000/api/sensors/obstacle",
-        {
+      try {
+        const res = await axios.post(`${API}/sensors/obstacle`, {
           projectId,
+          robotId: activeRobotId,
           obstacle: [i, j],
           distance,
+        });
+
+        if (res.data.grid) setCurrentGrid(res.data.grid);
+
+        if (Array.isArray(res.data.obstacles)) {
+          setObstacles(res.data.obstacles);
+        } else {
+          setObstacles((previous) => [...previous, [i, j]]);
         }
-      );
 
-      // =================================================
-      // UPDATE GRID
-      // =================================================
+        setSelectedObstacleDistance(distance);
+        setAddingObstacle(false);
+      } catch (error) {
+        console.error("Failed to save test obstacle:", error);
 
-      if (res.data.grid) {
-        setCurrentGrid(res.data.grid);
+        alert(
+          error.response?.data?.message ||
+            "Failed to save test obstacle."
+        );
       }
 
-      // =================================================
-      // UPDATE OBSTACLE LIST
-      // =================================================
-
-      if (res.data.obstacles) {
-        setObstacles(res.data.obstacles);
-      } else {
-        setObstacles((prev) => [
-          ...prev,
-          [i, j],
-        ]);
-      }
-
-      // =================================================
-      // SHOW DISTANCE
-      // =================================================
-
-      setSelectedObstacleDistance(distance);
-
-      // =================================================
-      // EXIT OBSTACLE MODE
-      // =================================================
-
-      setAddingObstacle(false);
-
-      console.log(
-        "✅ Test obstacle saved:",
-        [i, j]
-      );
-
-      console.log(
-        "📏 Distance from robot:",
-        distance
-      );
-    } catch (error) {
-      console.error(
-        "❌ Failed to save test obstacle:",
-        error
-      );
-
-      console.error(
-        "Backend response:",
-        error.response?.data
-      );
-
-      alert(
-        error.response?.data?.message ||
-          "Failed to save test obstacle."
-      );
+      return;
     }
 
-    return;
-  }
+    if (coordinateMode) {
+      await handleRobotClick(i, j);
+      return;
+    }
+
+    if (operationMode === "rescue") {
+      handleRescueClick(i, j);
+    }
+  };
 
   // =====================================================
-  // ROBOT POSITION MODE
-  // =====================================================
-
-  if (coordinateMode) {
-    handleRobotClick(i, j);
-    return;
-  }
-
-  // =====================================================
-  // RESCUE MODE
-  // =====================================================
-
-  if (rescueMode) {
-    handleRescueClick(i, j);
-    return;
-  }
-};
-
-  // =====================================================
-  // SET ROBOT FROM REAL WORLD COORDINATES
+  // SET POSITION USING REAL-WORLD COORDINATES
   // =====================================================
 
   const setRobotFromCoordinates = async () => {
-
     if (
-      !areaLength ||
-      !areaWidth ||
-      !leftDistance ||
-      !frontDistance
+      areaLength === "" ||
+      areaWidth === "" ||
+      leftDistance === "" ||
+      frontDistance === ""
     ) {
+      alert("Enter area length, width, distance from left and distance from front.");
+      return;
+    }
 
-      alert(
-        "Enter area length, width, distance from left and distance from front."
+    if (!currentGrid.length || !currentGrid[0]?.length) {
+      alert("Grid is not available.");
+      return;
+    }
+
+    const x = Number(leftDistance);
+    const y = Number(frontDistance);
+    const width = Number(areaWidth);
+    const length = Number(areaLength);
+
+    if (![x, y, width, length].every(Number.isFinite)) {
+      alert("Please enter valid numeric values.");
+      return;
+    }
+
+    if (width <= 0 || length <= 0) {
+      alert("Area length and width must be greater than zero.");
+      return;
+    }
+
+    if (x < 0 || y < 0 || x > width || y > length) {
+      alert("Robot coordinates are outside the defined area.");
+      return;
+    }
+
+    const rows = currentGrid.length;
+    const cols = currentGrid[0].length;
+
+    const col = Math.min(Math.floor((x / width) * cols), cols - 1);
+    const row = Math.min(Math.floor((y / length) * rows), rows - 1);
+
+    if (currentGrid[row][col] === 1) {
+      alert("The calculated robot position is on an obstacle.");
+      return;
+    }
+
+    const saved = await saveRobotPosition(activeRobotId, [row, col]);
+
+    if (saved) {
+      setCoordinateMode(false);
+    }
+  };
+
+  // =====================================================
+  // GENERATE COVERAGE PATH FOR ONE ROBOT
+  // R1: LEFT HALF; R2: RIGHT HALF
+  // =====================================================
+
+  const generateCoveragePath = async (robotId) => {
+    const position = robots[robotId].position;
+
+    if (!position) {
+      alert(`Set ${robotId}'s position first.`);
+      return;
+    }
+
+    if (robots[robotId].coverageRunning) {
+      alert(`Stop ${robotId}'s coverage before generating a new path.`);
+      return;
+    }
+
+    try {
+      updateRobot(robotId, { loadingPath: true });
+
+      const rows = currentGrid.length;
+      const cols = currentGrid[0]?.length || 0;
+
+      if (!rows || !cols) {
+        throw new Error("Grid is not available.");
+      }
+
+      // Keep each robot in a distinct half of the map.
+      const splitColumn = Math.ceil(cols / 2);
+
+      const coverageGrid = currentGrid.map((row, rowIndex) =>
+        row.map((cell, colIndex) => {
+          const outsideRobotArea =
+            robotId === "R1"
+              ? colIndex >= splitColumn
+              : colIndex < splitColumn;
+
+          const isRobotStart =
+            rowIndex === position[0] &&
+            colIndex === position[1];
+
+          // Do not mask the starting cell. If the robot is in
+          // the other robot's half, report this instead of
+          // silently generating an invalid path.
+          return outsideRobotArea && !isRobotStart ? 1 : cell;
+        })
       );
 
+      const startIsInAssignedArea =
+        robotId === "R1"
+          ? position[1] < splitColumn
+          : position[1] >= splitColumn;
+
+      if (!startIsInAssignedArea) {
+        throw new Error(
+          `${robotId} must start in its assigned ${
+            robotId === "R1" ? "left" : "right"
+          } half of the map.`
+        );
+      }
+
+      const res = await axios.post(`${API}/coverage/generate`, {
+         robotId,
+        grid: coverageGrid,
+        start: position,
+      });
+
+      const path = res.data.coveragePath || res.data.path || [];
+
+      if (!res.data.success || path.length === 0) {
+        throw new Error(
+          res.data.message || `No coverage path was generated for ${robotId}.`
+        );
+      }
+
+      updateRobot(robotId, {
+        coveragePath: path,
+        coverageVisited: [],
+        coverageProgress: 0,
+        coverageComplete: false,
+        coveragePaused: false,
+        coverageWaitingForReplan: false,
+      });
+    } catch (error) {
+      console.error(`${robotId} coverage generation error:`, error);
+
+      alert(
+        error.response?.data?.message ||
+          error.message ||
+          `Coverage path generation failed for ${robotId}.`
+      );
+    } finally {
+      updateRobot(robotId, { loadingPath: false });
+    }
+  };
+
+  // =====================================================
+  // START / RESUME / RESTART COVERAGE
+  // =====================================================
+
+  const startCoverage = async (robotId, action = "start") => {
+    const robot = robots[robotId];
+
+    if (!robot.coveragePath.length) {
+      alert(`Generate ${robotId}'s coverage path first.`);
       return;
     }
 
     if (
-      !currentGrid.length ||
-      !currentGrid[0]?.length
-    ) {
-
-      alert(
-        "Grid is not available."
-      );
-
-      return;
-    }
-
-    const rows =
-      currentGrid.length;
-
-    const cols =
-      currentGrid[0].length;
-
-    const x =
-      parseFloat(leftDistance);
-
-    const y =
-      parseFloat(frontDistance);
-
-    const realWidth =
-      parseFloat(areaWidth);
-
-    const realLength =
-      parseFloat(areaLength);
-
-    if (
-      isNaN(x) ||
-      isNaN(y) ||
-      isNaN(realWidth) ||
-      isNaN(realLength)
-    ) {
-
-      alert(
-        "Please enter valid numeric values."
-      );
-
-      return;
-    }
-
-    if (
-      realWidth <= 0 ||
-      realLength <= 0
-    ) {
-
-      alert(
-        "Area length and width must be greater than zero."
-      );
-
-      return;
-    }
-
-    if (
-      x < 0 ||
-      y < 0 ||
-      x > realWidth ||
-      y > realLength
-    ) {
-
-      alert(
-        "Robot coordinates are outside the defined area."
-      );
-
-      return;
-    }
-
-    const col =
-      Math.floor(
-        (x / realWidth) *
-          cols
-      );
-
-    const row =
-      Math.floor(
-        (y / realLength) *
-          rows
-      );
-
-    const safeRow =
-      Math.min(
-        Math.max(
-          row,
-          0
-        ),
-        rows - 1
-      );
-
-    const safeCol =
-      Math.min(
-        Math.max(
-          col,
-          0
-        ),
-        cols - 1
-      );
-
-    if (
-      currentGrid[safeRow][safeCol] ===
-      1
-    ) {
-
-      alert(
-        "The calculated robot position is on an obstacle."
-      );
-
-      return;
-    }
-
-    const saved = await saveRobotPosition([
-  safeRow,
-  safeCol,
-]);
-
-if (!saved) {
+  robot.coverageRunning &&
+  !robot.coverageWaitingForReplan
+) {
   return;
 }
 
-setCoordinateMode(false);
-
-    console.log(
-      "Robot real-world coordinates:",
-      {
-        left: x,
-        front: y,
-      }
-    );
-
-    console.log(
-      "Robot grid position:",
-      [
-        safeRow,
-        safeCol,
-      ]
-    );
-  };
-
-  // =====================================================
-  // GENERATE COVERAGE PATH
-  // =====================================================
-
-  const generateCoveragePath =
-    async () => {
-
-      if (!robotPosition) {
-
-        alert(
-          "Set robot position first."
-        );
-
-        return;
-      }
-
-      try {
-
-        setLoading(true);
-
-        const res =
-          await axios.post(
-            "http://localhost:5000/api/coverage/generate",
-            {
-              grid:
-                currentGrid,
-
-              start:
-                robotPosition,
-            }
-          );
-
-        console.log(
-          "Coverage response:",
-          res.data
-        );
-
-        setCoveragePath(
-          res.data.coveragePath || []
-        );
-
-        setCoverageVisited([]);
-
-        setCoverageProgress(0);
-
-        setCoverageComplete(false);
-
-        setCoveragePaused(false);
-
-        setCoverageWaitingForReplan(false);
-
-      } catch (error) {
-
-        console.error(
-          "Coverage generation error:",
-          error
-        );
-
-        alert(
-          "Coverage path generation failed."
-        );
-
-      } finally {
-
-        setLoading(false);
-
-      }
-    };
-
-  // =====================================================
-  // GET MOVEMENT COMMAND
-  // =====================================================
-
-  const getMovementCommand = (
-    current,
-    next
-  ) => {
-
-    const rowDifference =
-      next[0] -
-      current[0];
-
-    const colDifference =
-      next[1] -
-      current[1];
-
-    if (
-      rowDifference === -1 &&
-      colDifference === 0
-    ) {
-
-      return "FORWARD";
-
-    }
-
-    if (
-      rowDifference === 1 &&
-      colDifference === 0
-    ) {
-
-      return "BACKWARD";
-
-    }
-
-    if (
-      rowDifference === 0 &&
-      colDifference === 1
-    ) {
-
-      return "RIGHT";
-
-    }
-
-    if (
-      rowDifference === 0 &&
-      colDifference === -1
-    ) {
-
-      return "LEFT";
-
-    }
-
-    return "STOP";
-  };
-// =====================================================
-// START / RESUME COVERAGE
-// =====================================================
-
-const startCoverage = async () => {
-  if (!coveragePath.length) {
-    alert("Generate the coverage path first.");
-    return;
-  }
-
-  if (coverageRunning) {
-    return;
-  }
-
-  try {
-    setCoverageRunning(true);
-    setCoveragePaused(false);
-    setCoverageComplete(false);
-
-    // =================================================
-    // DETERMINE REMAINING COVERAGE PATH
-    // =================================================
-
-    let remainingPath = coveragePath;
-
-    if (coverageVisited.length > 0) {
-      const lastVisited =
-        coverageVisited[coverageVisited.length - 1];
-
-      const lastVisitedIndex =
-        coveragePath.findIndex(
-          (cell) =>
-            cell[0] === lastVisited[0] &&
-            cell[1] === lastVisited[1]
-        );
-
-      if (lastVisitedIndex !== -1) {
-        remainingPath =
-          coveragePath.slice(lastVisitedIndex + 1);
-      }
-    }
-
-    // =================================================
-    // NOTHING LEFT TO COVER
-    // =================================================
-
-    if (!remainingPath.length) {
-      setCoverageProgress(100);
-      setCoverageComplete(true);
-      setCoverageRunning(false);
-
-      await sendRobotCommand("STOP");
-
-      console.log("Coverage already completed.");
-
+    if (!["start", "resume", "restart"].includes(action)) {
+      console.error("Invalid coverage action:", action);
       return;
     }
 
-    // =================================================
-    // SEND COVERAGE PATH TO BACKEND
-    // =================================================
+    try {
+      updateRobot(robotId, {
+        coverageRunning: true,
+        coveragePaused: false,
+        coverageWaitingForReplan: false,
+        coverageComplete: false,
+      });
 
-    const response = await axios.post(
-      "http://localhost:5000/api/robot/send-coverage",
-      {
-        projectId,
-        path: remainingPath,
-        start:
-          robotPosition ||
-          remainingPath[0],
-      }
-    );
+      let pathToSend = robot.coveragePath;
 
-   if (response.data?.success) {
-  setCoverageRunning(
-    response.data.coverageRunning ?? true
-  );
+      if (action === "resume" && robot.coverageVisited.length > 0) {
+        const lastVisited = robot.coverageVisited[
+          robot.coverageVisited.length - 1
+        ];
 
-  setCoveragePaused(
-    response.data.coveragePaused ?? false
-  );
-
-  setCoverageWaitingForReplan(
-    response.data.coverageWaitingForReplan ?? false
-  );
-
-  setCoverageProgress(
-    response.data.coverageProgress ?? 0
-  );
-}
-    console.log(
-      "Coverage execution started:",
-      response.data
-    );
-
-    // =================================================
-    // INITIAL PROGRESS
-    // =================================================
-
-    if (coveragePath.length > 0) {
-      const progress =
-        Math.round(
-          (coverageVisited.length /
-            coveragePath.length) *
-            100
+        const lastIndex = robot.coveragePath.findLastIndex(
+          (cell) =>
+            Number(cell[0]) === Number(lastVisited[0]) &&
+            Number(cell[1]) === Number(lastVisited[1])
         );
 
-      setCoverageProgress(progress);
-    }
-
-  } catch (error) {
-    console.error(
-      "Coverage execution error:",
-      error
-    );
-
-    setCoverageRunning(false);
-    setCoveragePaused(false);
-
-    await sendRobotCommand("STOP");
-
-    alert(
-      error.response?.data?.message ||
-        "Failed to start coverage."
-    );
-  }
-};
-
-
-// =====================================================
-// STOP / PAUSE COVERAGE
-// =====================================================
-
-const stopCoverage = async () => {
-  if (!coverageRunning) {
-    return;
-  }
-
-  try {
-    await axios.post(
-      "http://localhost:5000/api/robot/stop-coverage"
-    );
-
-    setCoverageRunning(false);
-    setCoveragePaused(true);
-
-    console.log(
-      "Coverage stopped. Current coverage data retained."
-    );
-
-  } catch (error) {
-    console.error(
-      "Stop coverage error:",
-      error
-    );
-
-    // Even if the backend request fails,
-    // stop the frontend coverage state.
-    setCoverageRunning(false);
-    setCoveragePaused(true);
-  }
-};
-
-
-// =====================================================
-// RESET COVERAGE
-// =====================================================
-
-const resetCoverage = async () => {
-  if (coverageRunning) {
-    return;
-  }
-
-  try {
-    await sendRobotCommand("STOP");
-  } catch (error) {
-    console.error(
-      "Stop command error during reset:",
-      error
-    );
-  }
-
-  setCoveragePath([]);
-
-  setCoverageVisited([]);
-
-  setCoverageProgress(0);
-
-  setCoverageRunning(false);
-
-setCoveragePaused(false);
-
-setCoverageWaitingForReplan(false);
-
-setCoverageComplete(false);
-};
-
-  // =====================================================
-  // DIJKSTRA RESCUE PATH + AI ANALYSIS
-  // =====================================================
-const generateRescuePath = async () => {
-  if (!pointA || !pointB) {
-    alert("Select Point A and Point B first.");
-    return;
-  }
-
-  try {
-    setLoading(true);
-    setExplanation("");
-
-    const res = await axios.post(
-      "http://localhost:5000/api/path/get-path",
-      {
-        projectId,
-        start: pointA,
-        end: pointB,
+        if (lastIndex !== -1) {
+          pathToSend = robot.coveragePath.slice(lastIndex + 1);
+        }
       }
-    );
 
-    console.log(
-      "Rescue path response:",
-      res.data
-    );
+      if (action === "restart") {
+        pathToSend = robot.coveragePath;
+      }
 
-    setRescuePath(
-      res.data.path || []
-    );
-
-    setVisited(
-      res.data.visited || []
-    );
-
-    setExplanation(
-      res.data.explanation || ""
-    );
-
-  } catch (err) {
-
-    console.error(
-      "Rescue path error:",
-      err
-    );
-
-    alert(
-      err.response?.data?.message ||
-      "Rescue path generation failed."
-    );
-
-  } finally {
-
-    setLoading(false);
-
-  }
-};
-
-
-  // =====================================================
-  // RESET RESCUE
-  // =====================================================
-
-  const resetRescue =
-  () => {
-
-    setPointA(null);
-
-    setPointB(null);
-
-    setRescuePath([]);
-
-    setVisited([]);
-
-    setExplanation("");
-
-  };
-
-  // =====================================================
-  // ADD TEST HAZARD
-  // =====================================================
-
-  const addTestHazard =
-    () => {
-
-      if (!robotPosition) {
-
-        alert(
-          "Set robot position first."
-        );
-
+      if (!pathToSend.length) {
+        updateRobot(robotId, {
+          coverageProgress: 100,
+          coverageComplete: true,
+          coverageRunning: false,
+          coveragePaused: false,
+        });
         return;
       }
 
-      const hazard = {
+      const res = await axios.post(`${API}/robot/send-coverage`, {
+        robotId,
+        projectId,
+        path: pathToSend,
+        start: robot.position || pathToSend[0],
+        action,
+      });
 
-        id:
-          Date.now(),
+      if (!res.data?.success) {
+        throw new Error(res.data?.message || "Coverage execution failed.");
+      }
 
-        position: [
+      const data = res.data;
 
-          robotPosition[0],
-
-          robotPosition[1],
-
-        ],
-
-        type:
-          "GAS",
-
-        value:
-          "420 ppm",
-
-        severity:
-          "HIGH",
-
-        description:
-          "MQ-2 detected gas concentration above the defined threshold.",
-
+      const updates = {
+        coverageRunning: data.coverageRunning ?? true,
+        coveragePaused: data.coveragePaused ?? false,
+        coverageWaitingForReplan:
+          data.coverageWaitingForReplan ?? false,
+        coverageProgress: data.coverageProgress ?? 0,
       };
 
-      setHazards(
-        (prev) => [
-          ...prev,
-          hazard,
-        ]
+      if (Array.isArray(data.coverageVisited)) {
+        updates.coverageVisited = data.coverageVisited;
+      }
+
+      if (Array.isArray(data.coveragePath) && data.coveragePath.length) {
+        updates.coveragePath = data.coveragePath;
+      }
+
+      updateRobot(robotId, updates);
+    } catch (error) {
+      console.error(`${robotId} coverage execution error:`, error);
+
+      updateRobot(robotId, {
+        coverageRunning: false,
+        coveragePaused: true,
+      });
+
+      await sendRobotCommand(robotId, "STOP");
+
+      alert(
+        error.response?.data?.message ||
+          error.message ||
+          `Failed to start ${robotId}'s coverage.`
       );
-    };
+    }
+  };
 
   // =====================================================
-  // EMPTY GRID
+  // STOP / PAUSE COVERAGE
   // =====================================================
 
-  if (
-    !currentGrid.length
-  ) {
+  const stopCoverage = async (robotId) => {
+    if (!robots[robotId].coverageRunning) return;
 
+    try {
+      await axios.post(`${API}/robot/stop-coverage`, {
+        robotId,
+      });
+
+      updateRobot(robotId, {
+        coverageRunning: false,
+        coveragePaused: true,
+      });
+    } catch (error) {
+      console.error(`${robotId} stop coverage error:`, error);
+
+      updateRobot(robotId, {
+        coverageRunning: false,
+        coveragePaused: true,
+      });
+    }
+  };
+
+  // =====================================================
+  // RESET COVERAGE
+  // =====================================================
+
+  const resetCoverage = async (robotId) => {
+    if (robots[robotId].coverageRunning) return;
+
+    try {
+      await axios.post(`${API}/robot/reset-coverage`, {
+        robotId,
+      });
+
+      updateRobot(robotId, {
+        coveragePath: [],
+        coverageVisited: [],
+        coverageProgress: 0,
+        coverageRunning: false,
+        coveragePaused: false,
+        coverageWaitingForReplan: false,
+        coverageComplete: false,
+      });
+    } catch (error) {
+      console.error(`${robotId} reset coverage error:`, error);
+      alert(`Failed to reset ${robotId}'s coverage.`);
+    }
+  };
+
+  // =====================================================
+  // RESCUE PATH — KEPT SEPARATE FROM ROBOT COVERAGE
+  // =====================================================
+
+  const generateRescuePath = async () => {
+    if (!pointA || !pointB) {
+      alert("Select Point A and Point B first.");
+      return;
+    }
+
+    try {
+      setLoading(true);
+      setExplanation("");
+
+      const res = await axios.post(`${API}/path/get-path`, {
+        projectId,
+        start: pointA,
+        end: pointB,
+      });
+
+      setRescuePath(res.data.path || []);
+      setVisited(res.data.visited || []);
+      setExplanation(res.data.explanation || "");
+    } catch (error) {
+      console.error("Rescue path error:", error);
+
+      alert(
+        error.response?.data?.message ||
+          "Rescue path generation failed."
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const resetRescue = () => {
+    setPointA(null);
+    setPointB(null);
+    setRescuePath([]);
+    setVisited([]);
+    setExplanation("");
+  };
+
+  // =====================================================
+  // TEST HAZARD
+  // =====================================================
+
+  const addTestHazard = () => {
+    const position = robots[activeRobotId].position;
+
+    if (!position) {
+      alert(`Set ${activeRobotId}'s position first.`);
+      return;
+    }
+
+    setHazards((previous) => [
+      ...previous,
+      {
+        id: Date.now(),
+        position: [...position],
+        type: "GAS",
+        value: "420 ppm",
+        severity: "HIGH",
+        description:
+          "MQ-2 detected gas concentration above the defined threshold.",
+      },
+    ]);
+  };
+
+  // =====================================================
+  // MAP GUARD
+  // =====================================================
+
+  if (!currentGrid.length || !currentGrid[0]?.length) {
     return (
-
       <div className="p-10">
-
-        <h2 className="text-2xl font-bold">
-
-          No map found
-
-        </h2>
-
+        <h2 className="text-2xl font-bold">No map found</h2>
       </div>
-
     );
-
   }
 
   // =====================================================
@@ -1419,225 +1021,188 @@ const generateRescuePath = async () => {
   // =====================================================
 
   return (
-
     <div className="min-h-screen bg-slate-100">
-
-      {/* =================================================
-          HEADER
-      ================================================= */}
-
-      <div className="bg-slate-950 text-white px-6 py-4">
-
-        <div className="flex justify-between items-center">
-
+      <header className="bg-slate-950 text-white px-6 py-4">
+        <div className="flex flex-col md:flex-row md:justify-between md:items-center gap-4">
           <div>
-
             <h1 className="text-xl font-bold text-cyan-400">
-
               SwarmPath Editor
-
             </h1>
-
-            <p className="text-sm text-slate-400">
-
-              {projectName}
-
-            </p>
-
+            <p className="text-sm text-slate-400">{projectName}</p>
           </div>
 
           <div className="flex gap-3">
-
             <button
               onClick={() => {
-
-                setOperationMode(
-                  "coverage"
-                );
-
-                setCoordinateMode(
-                  false
-                );
-
+                setOperationMode("coverage");
+                setCoordinateMode(false);
               }}
               className={`px-4 py-2 rounded ${
-                operationMode ===
-                "coverage"
+                operationMode === "coverage"
                   ? "bg-cyan-500"
                   : "bg-slate-700"
               }`}
             >
-
               Coverage
-
             </button>
 
             <button
               onClick={() => {
-
-                setOperationMode(
-                  "rescue"
-                );
-
-                setCoordinateMode(
-                  false
-                );
-
+                setOperationMode("rescue");
+                setCoordinateMode(false);
+                setAddingObstacle(false);
               }}
               className={`px-4 py-2 rounded ${
-                operationMode ===
-                "rescue"
+                operationMode === "rescue"
                   ? "bg-red-500"
                   : "bg-slate-700"
               }`}
             >
-
               Rescue Mode
-
             </button>
-
           </div>
-
         </div>
+      </header>
 
-      </div>
-
-      {/* =================================================
-          MAIN
-      ================================================= */}
-
-      <div className="p-6">
-
+      <main className="p-6">
         <div className="grid lg:grid-cols-4 gap-6">
-
-          {/* =================================================
-              CONTROL PANEL
-          ================================================= */}
-
-          <div className="lg:col-span-1">
-
+          {/* CONTROL PANEL */}
+          <aside className="lg:col-span-1">
             <div className="bg-white rounded-2xl shadow-lg p-5">
-
               <h2 className="text-xl font-bold text-slate-800 mb-5">
-
                 Environment
-
               </h2>
 
-              {/* =================================================
-                  ROBOT CONNECTION
-              ================================================= */}
+              {/* TWO ROBOT CONNECTION PANELS */}
+              <div className="space-y-4 mb-6">
+                {ROBOT_IDS.map((robotId) => {
+                  const robot = robots[robotId];
 
-              <div className="bg-slate-950 rounded-xl p-4 mb-6">
+                  return (
+                    <div
+                      key={robotId}
+                      className={`rounded-xl p-4 border-2 ${
+                        activeRobotId === robotId
+                          ? "border-cyan-500 bg-slate-950"
+                          : "border-slate-200 bg-slate-900"
+                      }`}
+                    >
+                      <div className="flex justify-between items-center gap-2 mb-3">
+                        <h3 className="text-white font-bold">
+                          Robot {robotId}
+                        </h3>
 
-                <h3 className="text-white font-bold mb-3">
+                        <span
+                          className={`text-xs ${
+                            robot.connected
+                              ? "text-green-400"
+                              : robot.status === "Simulation"
+                              ? "text-yellow-400"
+                              : "text-slate-400"
+                          }`}
+                        >
+                          {robot.status}
+                        </span>
+                      </div>
 
-                  Robot Connection
+                      <p className="text-xs text-slate-400 mb-3">
+                        Mode:{" "}
+                        <span className="text-cyan-400">
+                          {robot.mode}
+                        </span>
+                      </p>
 
-                </h3>
+                      <p className="text-xs text-slate-300 mb-3">
+                        Position:{" "}
+                        {robot.position
+                          ? `(${robot.position[0]}, ${robot.position[1]})`
+                          : "Not set"}
+                      </p>
 
-                <div className="flex items-center gap-2 mb-3">
+                      <button
+                        onClick={() => connectRobot(robotId)}
+                        disabled={robot.connecting}
+                        className="w-full bg-cyan-500 hover:bg-cyan-600 disabled:bg-slate-600 text-white py-2 rounded-lg text-sm mb-2"
+                      >
+                        {robot.connecting
+                          ? "Connecting..."
+                          : `Connect ${robotId}`}
+                      </button>
 
-                  <div
-                    className={`w-3 h-3 rounded-full ${
-                      robotStatus.connected
-                        ? "bg-green-400"
-                        : "bg-yellow-400"
-                    }`}
-                  />
-
-                  <span className="text-sm text-slate-200">
-
-                    {robotStatus.connected
-                      ? "ESP32 Connected"
-                      : "Simulation Mode"}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-400 mb-3">
-                  Mode:
-                  {" "}
-                  <span className="text-cyan-400">
-                    {robotStatus.mode}
-                  </span>
-                </p>
-                <button
-                  onClick={connectRobot}
-                  disabled={robotConnecting}
-                  className="w-full bg-cyan-500 hover:bg-cyan-600 disabled:bg-slate-600 text-white py-2 rounded-lg text-sm"
-                >
-                  {robotConnecting
-                    ? "Connecting..."
-                    : "Connect Robot"}
-                </button>
+                      <button
+                        onClick={() => setActiveRobotId(robotId)}
+                        className={`w-full py-2 rounded-lg text-sm ${
+                          activeRobotId === robotId
+                            ? "bg-purple-500 text-white"
+                            : "bg-slate-700 text-slate-200"
+                        }`}
+                      >
+                        {activeRobotId === robotId
+                          ? "Selected Robot"
+                          : `Select ${robotId}`}
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
-              {/* =================================================
-                  PROJECT ID DEBUG INFO
-              ================================================= */}
+
+              {/* PROJECT ID */}
               <div className="bg-slate-100 rounded-lg p-3 mb-5">
-                <p className="text-xs text-slate-500">
-                  Project ID
-                </p>
+                <p className="text-xs text-slate-500">Project ID</p>
                 <p className="text-xs font-mono text-slate-700 break-all">
                   {projectId || "Not available"}
                 </p>
               </div>
-              {/* =================================================
-                  AREA
-              ================================================= */}
-              <label className="block text-sm font-semibold text-slate-700 mb-1">
-                Actual Area Length
-              </label>
-              <input
-                type="number"
-                min="0"
-                step="0.1"
-                placeholder="Length (m)"
-                value={areaLength}
-                onChange={(e) =>
-                  setAreaLength(
-                    e.target.value
-                  )
-                }
-                className="w-full border border-slate-300 rounded-lg px-3 py-2 mb-4 text-slate-800 bg-white focus:ring-2 focus:ring-cyan-400 outline-none"
-              />
-              <label className="block text-sm font-semibold text-slate-700 mb-1">
-                Actual Area Width
-              </label>
-              <input
-                type="number"
-                min="0"
-                step="0.1"
-                placeholder="Width (m)"
-                value={areaWidth}
-                onChange={(e) =>
-                  setAreaWidth(
-                    e.target.value
-                  )
-                }
-                className="w-full border border-slate-300 rounded-lg px-3 py-2 mb-5 text-slate-800 bg-white focus:ring-2 focus:ring-cyan-400 outline-none"
-              />
-              <hr className="mb-5" />
-              {/* =================================================
-                  ROBOT POSITION
-              ================================================= */}
+
+              {/* AREA DIMENSIONS */}
               <h3 className="font-bold text-slate-800 mb-3">
-                Robot Position
+                Real-World Area
               </h3>
+
+              <label className="block text-sm font-semibold text-slate-700 mb-1">
+                Actual Area Length (m)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="0.1"
+                value={areaLength}
+                onChange={(e) => setAreaLength(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 mb-4 text-slate-800 bg-white"
+              />
+
+              <label className="block text-sm font-semibold text-slate-700 mb-1">
+                Actual Area Width (m)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="0.1"
+                value={areaWidth}
+                onChange={(e) => setAreaWidth(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 mb-5 text-slate-800 bg-white"
+              />
+
+              <hr className="mb-5" />
+
+              {/* POSITION FOR SELECTED ROBOT */}
+              <h3 className="font-bold text-slate-800 mb-3">
+                Position — {activeRobotId}
+              </h3>
+
               <button
                 onClick={() => {
-                  setCoordinateMode(
-                    !coordinateMode
-                  );
-                  setOperationMode(
-                    "coverage"
-                  );
+                  setCoordinateMode((previous) => !previous);
+                  setOperationMode("coverage");
+                  setAddingObstacle(false);
                 }}
                 className="w-full bg-purple-500 hover:bg-purple-600 text-white py-2 rounded-lg mb-4"
               >
                 {coordinateMode
-                  ? "Click Map to Place Robot"
-                  : "Place Robot on Map"}
+                  ? `Click Map to Place ${activeRobotId}`
+                  : `Place ${activeRobotId} on Map`}
               </button>
+
               <div className="mb-3">
                 <label className="block text-sm font-semibold text-slate-700 mb-1">
                   Distance from LEFT (m)
@@ -1646,16 +1211,12 @@ const generateRescuePath = async () => {
                   type="number"
                   min="0"
                   step="0.1"
-                  placeholder="e.g. 5.5"
                   value={leftDistance}
-                  onChange={(e) =>
-                    setLeftDistance(
-                      e.target.value
-                    )
-                  }
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-slate-800 bg-white focus:ring-2 focus:ring-cyan-400 outline-none"
+                  onChange={(e) => setLeftDistance(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-slate-800 bg-white"
                 />
               </div>
+
               <div className="mb-3">
                 <label className="block text-sm font-semibold text-slate-700 mb-1">
                   Distance from FRONT (m)
@@ -1664,454 +1225,322 @@ const generateRescuePath = async () => {
                   type="number"
                   min="0"
                   step="0.1"
-                  placeholder="e.g. 3.2"
                   value={frontDistance}
-                  onChange={(e) =>
-                    setFrontDistance(
-                      e.target.value
-                    )
-                  }
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-slate-800 bg-white focus:ring-2 focus:ring-cyan-400 outline-none"
+                  onChange={(e) => setFrontDistance(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-slate-800 bg-white"
                 />
               </div>
+
               <div className="mb-3">
                 <label className="block text-sm font-semibold text-slate-700 mb-1">
-                  Distance from RIGHT
-                  <span className="text-xs text-gray-400">
-                    {" "}Optional
-                  </span>
+                  Distance from RIGHT (m) — optional
                 </label>
                 <input
                   type="number"
                   min="0"
                   step="0.1"
-                  placeholder="Reference only"
                   value={rightDistance}
-                  onChange={(e) =>
-                    setRightDistance(
-                      e.target.value
-                    )
-                  }
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-slate-800 bg-white focus:ring-2 focus:ring-cyan-400 outline-none"
+                  onChange={(e) => setRightDistance(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-slate-800 bg-white"
                 />
               </div>
+
               <div className="mb-4">
                 <label className="block text-sm font-semibold text-slate-700 mb-1">
-                  Distance from BACK
-                  <span className="text-xs text-gray-400">
-                    {" "}Optional
-                  </span>
+                  Distance from BACK (m) — optional
                 </label>
                 <input
                   type="number"
                   min="0"
                   step="0.1"
-                  placeholder="Reference only"
                   value={backDistance}
-                  onChange={(e) =>
-                    setBackDistance(
-                      e.target.value
-                    )
-                  }
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-slate-800 bg-white focus:ring-2 focus:ring-cyan-400 outline-none"
+                  onChange={(e) => setBackDistance(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-slate-800 bg-white"
                 />
               </div>
+
               <button
-                onClick={
-                  setRobotFromCoordinates
-                }
+                onClick={setRobotFromCoordinates}
                 className="w-full bg-cyan-500 hover:bg-cyan-600 text-white py-2 rounded-lg"
               >
-                Set Robot Position
+                Set {activeRobotId} Position
               </button>
-              {/* =================================================
-                  MANUAL ROBOT CONTROL
-              ================================================= */}
+
+              {/* MANUAL CONTROL */}
               <div className="mt-6 border-t pt-5">
                 <h3 className="font-bold mb-3 text-slate-800">
-                  Manual Robot Control
+                  Manual Control — {activeRobotId}
                 </h3>
+
                 <div className="grid grid-cols-3 gap-2">
                   <div />
+
                   <button
                     onClick={() =>
-                      sendRobotCommand(
-                        "FORWARD"
-                      )
+                      sendRobotCommand(activeRobotId, "FORWARD")
                     }
-                    disabled={
-                      robotCommandLoading
-                    }
+                    disabled={activeRobot.commandLoading}
                     className="bg-blue-500 hover:bg-blue-600 disabled:bg-slate-300 text-white py-2 rounded-lg"
                   >
                     ↑
                   </button>
+
                   <div />
+
                   <button
                     onClick={() =>
-                      sendRobotCommand(
-                        "LEFT"
-                      )
+                      sendRobotCommand(activeRobotId, "LEFT")
                     }
-                    disabled={
-                      robotCommandLoading
-                    }
+                    disabled={activeRobot.commandLoading}
                     className="bg-blue-500 hover:bg-blue-600 disabled:bg-slate-300 text-white py-2 rounded-lg"
                   >
                     ←
                   </button>
+
                   <button
                     onClick={() =>
-                      sendRobotCommand(
-                        "STOP"
-                      )
+                      sendRobotCommand(activeRobotId, "STOP")
                     }
                     className="bg-red-500 hover:bg-red-600 text-white py-2 rounded-lg"
                   >
                     STOP
                   </button>
+
                   <button
                     onClick={() =>
-                      sendRobotCommand(
-                        "RIGHT"
-                      )
+                      sendRobotCommand(activeRobotId, "RIGHT")
                     }
-                    disabled={
-                      robotCommandLoading
-                    }
+                    disabled={activeRobot.commandLoading}
                     className="bg-blue-500 hover:bg-blue-600 disabled:bg-slate-300 text-white py-2 rounded-lg"
                   >
                     →
                   </button>
+
                   <div />
+
                   <button
                     onClick={() =>
-                      sendRobotCommand(
-                        "BACKWARD"
-                      )
+                      sendRobotCommand(activeRobotId, "BACKWARD")
                     }
-                    disabled={
-                      robotCommandLoading
-                    }
+                    disabled={activeRobot.commandLoading}
                     className="bg-blue-500 hover:bg-blue-600 disabled:bg-slate-300 text-white py-2 rounded-lg"
                   >
                     ↓
                   </button>
+
                   <div />
                 </div>
+
                 <p className="text-xs text-slate-500 mt-3 text-center">
-                  Last command:
-                  {" "}
+                  Last command:{" "}
                   <span className="font-bold">
-                    {robotStatus.lastCommand}
+                    {activeRobot.lastCommand}
                   </span>
                 </p>
               </div>
-              {/* =================================================
-    COVERAGE
-================================================= */}
 
-{operationMode === "coverage" && (
-
-  <div className="mt-6 border-t pt-5">
-
-    <h3 className="font-bold mb-3 text-slate-800">
-      Autonomous Coverage
-    </h3>
-
-    <p className="text-sm text-gray-500 mb-4">
-      The robot will systematically
-      cover all reachable free cells.
-    </p>
-
-    {/* ==============================================
-        ROBOT POSITION
-    ============================================== */}
-
-    <div className="bg-slate-100 p-3 rounded-lg mb-4">
-
-      <p className="text-sm text-slate-700">
-
-        Robot:
-        {" "}
-
-        {robotPosition
-          ? `Grid (${robotPosition[0]}, ${robotPosition[1]})`
-          : "Not set"}
-
-      </p>
-
-    </div>
-
-    {/* ==============================================
-        GENERATE COVERAGE
-    ============================================== */}
-
-    <button
-      onClick={
-        generateCoveragePath
-      }
-      disabled={
-        !robotPosition ||
-        coverageRunning ||
-        loading
-      }
-      className="w-full bg-cyan-500 hover:bg-cyan-600 disabled:bg-slate-300 text-white py-2 rounded-lg mb-2"
-    >
-
-      {loading
-        ? "Generating..."
-        : "Generate Coverage Path"}
-
-    </button>
-
-    {/* ==============================================
-        START / RESUME COVERAGE
-    ============================================== */}
-
-    {!coverageRunning && !coveragePaused && !coverageComplete && (
-
-      <button
-        onClick={
-          startCoverage
-        }
-        disabled={
-          !coveragePath.length
-        }
-        className="w-full bg-green-500 hover:bg-green-600 disabled:bg-slate-300 text-white py-2 rounded-lg mb-2"
-      >
-
-        Start Coverage
-
-      </button>
-
-    )}
-
-    {/* ==============================================
-        STOP COVERAGE
-    ============================================== */}
-
-    {coverageRunning && (
-
-      <button
-        onClick={
-          stopCoverage
-        }
-        className="w-full bg-red-500 hover:bg-red-600 text-white py-2 rounded-lg mb-2"
-      >
-
-        Stop Coverage
-
-      </button>
-
-    )}
-
-    {/* ==============================================
-        RESUME COVERAGE
-    ============================================== */}
-
-    {coveragePaused && !coverageComplete && (
-
-      <button
-        onClick={
-          startCoverage
-        }
-        disabled={
-          !coveragePath.length
-        }
-        className="w-full bg-green-500 hover:bg-green-600 disabled:bg-slate-300 text-white py-2 rounded-lg mb-2"
-      >
-
-        Resume Coverage
-
-      </button>
-
-    )}
-
-    {/* ==============================================
-        RESET COVERAGE
-    ============================================== */}
-
-    <button
-      onClick={
-        resetCoverage
-      }
-      disabled={
-        coverageRunning
-      }
-      className="w-full bg-slate-700 hover:bg-slate-800 disabled:bg-slate-300 text-white py-2 rounded-lg"
-    >
-
-      Reset Coverage
-
-    </button>
-
-    {/* ==============================================
-        COVERAGE INFORMATION
-    ============================================== */}
-
-    {(coveragePath.length > 0 ||
-      coverageRunning ||
-      coveragePaused ||
-      coverageComplete) && (
-
-      <div className="mt-5">
-
-        <div className="flex justify-between text-sm mb-1">
-
-          <span className="font-semibold text-slate-700">
-            Coverage Progress
-          </span>
-
-          <span className="font-bold text-cyan-600">
-            {coverageProgress}%
-          </span>
-
-        </div>
-
-        <div className="w-full h-3 bg-slate-200 rounded-full overflow-hidden">
-
-          <div
-            className="h-full bg-cyan-500 transition-all duration-300"
-            style={{
-              width:
-                `${coverageProgress}%`,
-            }}
-          />
-
-        </div>
-
-        {/* ==========================================
-            COVERAGE DATA RETAINED
-        ========================================== */}
-
-        <div className="mt-3 bg-slate-100 rounded-lg p-3">
-
-          <p className="text-xs text-slate-500">
-            Coverage cells
-          </p>
-
-          <p className="text-sm font-semibold text-slate-700">
-            {coverageVisited.length}
-            {" / "}
-            {coveragePath.length}
-          </p>
-
-        </div>
-
-      </div>
-
-    )}
-
-    {/* ==============================================
-        PAUSED MESSAGE
-    ============================================== */}
-
-    {coveragePaused && !coverageComplete && (
-
-      <div className="mt-4 bg-orange-50 border border-orange-300 text-orange-700 p-3 rounded-lg text-sm">
-
-        <p className="font-bold">
-          ⏸ Coverage paused
-        </p>
-
-        <p className="mt-1">
-          Coverage data has been retained.
-          You can resume from the current
-          progress.
-        </p>
-
-      </div>
-
-    )}
-
-    {/* ==============================================
-        COMPLETE MESSAGE
-    ============================================== */}
-
-    {coverageComplete && (
-
-      <div className="mt-4 bg-green-100 border border-green-300 text-green-700 p-3 rounded-lg text-sm">
-
-        ✅ Coverage completed successfully.
-
-      </div>
-
-    )}
-
-  </div>
-
-)}
-              {/* =================================================
-                  RESCUE
-              ================================================= */}
-              {operationMode ===
-                "rescue" && (
+              {/* COVERAGE CONTROLS */}
+              {operationMode === "coverage" && (
+                <div className="mt-6 border-t pt-5">
+                  <h3 className="font-bold mb-3 text-slate-800">
+                    Autonomous Coverage
+                  </h3>
+
+                  <p className="text-sm text-slate-500 mb-4">
+                    R1 covers the left half; R2 covers the right half.
+                    Each robot maintains its own path and progress.
+                  </p>
+
+                  {ROBOT_IDS.map((robotId) => {
+                    const robot = robots[robotId];
+
+                    return (
+                      <div
+                        key={robotId}
+                        className="border border-slate-200 rounded-xl p-3 mb-4"
+                      >
+                        <h4 className="font-bold text-slate-800 mb-2">
+                          {robotId} Coverage
+                        </h4>
+
+                        <p className="text-sm text-slate-600 mb-2">
+                          Position:{" "}
+                          {robot.position
+                            ? `(${robot.position[0]}, ${robot.position[1]})`
+                            : "Not set"}
+                        </p>
+
+                        <button
+                          onClick={() => generateCoveragePath(robotId)}
+                          disabled={
+                            !robot.position ||
+                            robot.coverageRunning ||
+                            robot.loadingPath
+                          }
+                          className="w-full bg-cyan-500 hover:bg-cyan-600 disabled:bg-slate-300 text-white py-2 rounded-lg mb-2"
+                        >
+                          {robot.loadingPath
+                            ? "Generating..."
+                            : "Generate Path"}
+                        </button>
+
+                        {!robot.coverageRunning &&
+                          !robot.coveragePaused &&
+                          !robot.coverageComplete && (
+                            <button
+                              onClick={() => startCoverage(robotId, "start")}
+                              disabled={!robot.coveragePath.length}
+                              className="w-full bg-green-500 hover:bg-green-600 disabled:bg-slate-300 text-white py-2 rounded-lg mb-2"
+                            >
+                              Start Coverage
+                            </button>
+                          )}
+
+                        {robot.coverageRunning && (
+                          <button
+                            onClick={() => stopCoverage(robotId)}
+                            className="w-full bg-red-500 hover:bg-red-600 text-white py-2 rounded-lg mb-2"
+                          >
+                            Stop Coverage
+                          </button>
+                        )}
+
+                        {robot.coveragePaused &&
+                          !robot.coverageComplete && (
+                            <button
+                              onClick={() =>
+                                startCoverage(robotId, "resume")
+                              }
+                              disabled={!robot.coveragePath.length}
+                              className="w-full bg-green-500 hover:bg-green-600 disabled:bg-slate-300 text-white py-2 rounded-lg mb-2"
+                            >
+                              Resume Coverage
+                            </button>
+                          )}
+
+                        <button
+                          onClick={() =>
+                            startCoverage(robotId, "restart")
+                          }
+                          disabled={
+                            !robot.coveragePath.length ||
+                            robot.coverageRunning
+                          }
+                          className="w-full bg-blue-500 hover:bg-blue-600 disabled:bg-slate-300 text-white py-2 rounded-lg mb-2"
+                        >
+                          Restart Coverage
+                        </button>
+
+                        <button
+                          onClick={() => resetCoverage(robotId)}
+                          disabled={robot.coverageRunning}
+                          className="w-full bg-slate-700 hover:bg-slate-800 disabled:bg-slate-300 text-white py-2 rounded-lg mb-3"
+                        >
+                          Reset Coverage
+                        </button>
+
+                        {(robot.coveragePath.length > 0 ||
+                          robot.coverageRunning ||
+                          robot.coveragePaused ||
+                          robot.coverageComplete) && (
+                          <>
+                            <div className="flex justify-between text-sm mb-1">
+                              <span className="font-semibold text-slate-700">
+                                Progress
+                              </span>
+                              <span className="font-bold text-cyan-600">
+                                {robot.coverageProgress}%
+                              </span>
+                            </div>
+
+                            <div className="w-full h-3 bg-slate-200 rounded-full overflow-hidden">
+                              <div
+                                className="h-full bg-cyan-500 transition-all"
+                                style={{
+                                  width: `${robot.coverageProgress}%`,
+                                }}
+                              />
+                            </div>
+
+                            <p className="text-xs text-slate-500 mt-2">
+                              Visited cells: {robot.coverageVisited.length}
+                              {" / "}
+                              {robot.coveragePath.length}
+                            </p>
+                          </>
+                        )}
+
+                        {robot.coverageWaitingForReplan && (
+                          <p className="text-sm text-orange-700 bg-orange-50 rounded-lg p-3 mt-3">
+                            Obstacle detected. Waiting for an adaptive path.
+                          </p>
+                        )}
+
+                        {robot.coveragePaused &&
+                          !robot.coverageComplete && (
+                            <p className="text-sm text-orange-700 mt-3">
+                              Coverage paused.
+                            </p>
+                          )}
+
+                        {robot.coverageComplete && (
+                          <p className="text-sm text-green-700 mt-3">
+                            Coverage completed.
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* RESCUE CONTROLS */}
+              {operationMode === "rescue" && (
                 <div className="mt-6 border-t pt-5">
                   <h3 className="font-bold mb-3 text-slate-800">
                     Rescue Operation
                   </h3>
+
                   <p className="text-sm text-slate-600 mb-3">
-                    Click a free cell to select
-                    <span className="font-bold text-green-600">
-                      {" "}Point A
-                    </span>
-                    , then another free cell for
-                    <span className="font-bold text-red-600">
-                      {" "}Point B
-                    </span>.
+                    Click a free cell for Point A, then another for Point B.
+                    Rescue mode is independent of robot coverage.
                   </p>
+
                   <div className="bg-slate-100 p-3 rounded-lg mb-3">
                     <p className="text-slate-700">
-                      Point A:
-                      {" "}
-                      {pointA
-                        ? `(${pointA[0]}, ${pointA[1]})`
-                        : "Not selected"}
+                      Point A:{" "}
+                      {pointA ? `(${pointA[0]}, ${pointA[1]})` : "Not selected"}
                     </p>
                     <p className="text-slate-700">
-                      Point B:
-                      {" "}
-                      {pointB
-                        ? `(${pointB[0]}, ${pointB[1]})`
-                        : "Not selected"}
+                      Point B:{" "}
+                      {pointB ? `(${pointB[0]}, ${pointB[1]})` : "Not selected"}
                     </p>
                   </div>
+
                   <button
-                    onClick={
-                      generateRescuePath
-                    }
-                    disabled={
-                      loading ||
-                      !pointA ||
-                      !pointB
-                    }
+                    onClick={generateRescuePath}
+                    disabled={loading || !pointA || !pointB}
                     className="w-full bg-red-500 hover:bg-red-600 disabled:bg-slate-300 text-white py-2 rounded-lg mb-2"
                   >
-                    {loading
-                      ? "Calculating..."
-                      : "Find Shortest Path"}
+                    {loading ? "Calculating..." : "Find Shortest Path"}
                   </button>
 
                   <button
-                    onClick={
-                      resetRescue
-                    }
+                    onClick={resetRescue}
                     className="w-full bg-slate-700 hover:bg-slate-800 text-white py-2 rounded-lg"
                   >
                     Reset Rescue
                   </button>
                 </div>
               )}
-              {/* =================================================
-                  LIVE SENSOR DATA
-              ================================================= */}
 
+              {/* SHARED SENSOR DATA */}
               <div className="mt-8 border-t pt-5">
                 <div className="flex justify-between items-center mb-3">
                   <h3 className="font-bold text-slate-800">
                     Live Sensor Data
                   </h3>
+
                   <div className="flex items-center gap-2">
                     <div
                       className={`w-2.5 h-2.5 rounded-full ${
@@ -2120,484 +1549,558 @@ const generateRescuePath = async () => {
                           : "bg-red-500"
                       }`}
                     />
+
                     <span className="text-xs text-slate-500">
-                      {sensorConnected
-                        ? "Receiving"
-                        : "Waiting"}
+                      {sensorConnected ? "Receiving" : "Waiting"}
                     </span>
                   </div>
                 </div>
-                {/* ULTRASONIC */}
-                <div className="bg-slate-100 rounded-lg p-3 mb-2">
-                  <div className="flex justify-between">
-                    <span className="text-sm font-semibold">
-                      Ultrasonic
-                    </span>
-                    <span className="text-sm">
-                      {sensorData.ultrasonic !==
-                      null
-                        ? `${sensorData.ultrasonic} cm`
-                        : "--"}
-                    </span>
-                  </div>
-                </div>
-                {/* GAS */}
-                <div className="bg-slate-100 rounded-lg p-3 mb-2">
-                  <div className="flex justify-between">
-                    <span className="text-sm font-semibold">
-                      Gas
-                    </span>
-                    <span className="text-sm">
-                      {sensorData.gas !==
-                      null
-                        ? `${sensorData.gas} ppm`
-                        : "--"}
-                    </span>
-                  </div>
-                </div>
-                {/* TEMPERATURE */}
-                <div className="bg-slate-100 rounded-lg p-3 mb-3">
-                  <div className="flex justify-between">
-                    <span className="text-sm font-semibold">
-                      Temperature
-                    </span>
-                    <span className="text-sm">
-                      {sensorData.temperature !==
-                      null
-                        ? `${sensorData.temperature} °C`
-                        : "--"}
-                    </span>
-                  </div>
-                </div>
+
+                                  {[
+                    ["Ultrasonic", sensorData.ultrasonic, "cm"],
+                    ["Gas", sensorData.gas, "ppm"],
+                    ["Temperature", sensorData.temperature, "°C"],
+                    ["Humidity", sensorData.humidity, "%"],
+                  ].map(([label, value, unit]) => (
+                    <div
+                      key={label}
+                      className="bg-slate-100 rounded-lg p-3 mb-2 flex justify-between"
+                    >
+                      <span className="text-sm font-semibold">{label}</span>
+                      <span className="text-sm">
+                        {value !== null && value !== undefined
+                          ? `${value} ${unit}`
+                          : "--"}
+                      </span>
+                    </div>
+                  ))}
+
                 {lastSensorUpdate && (
                   <p className="text-xs text-gray-400 text-center mb-4">
-                    Last update:
-                    {" "}
-                    {lastSensorUpdate.toLocaleTimeString()}
+                    Last update: {lastSensorUpdate.toLocaleTimeString()}
                   </p>
                 )}
-                {/* TEST CONTROLS */}
+
                 <p className="text-xs text-gray-500 mb-3">
                   Development / simulation controls
                 </p>
-                <button
-  onClick={() => {
-
-    if (!robotPosition) {
-
-      alert(
-        "Set robot position first."
-      );
-
-      return;
-    }
-
-    setAddingObstacle(
-      (prev) => !prev
-    );
-
-    setSelectedObstacleDistance(
-      null
-    );
-  }}
-  className={`w-full ${
-    addingObstacle
-      ? "bg-red-500 hover:bg-red-600"
-      : "bg-orange-500 hover:bg-orange-600"
-  } text-white py-2 rounded-lg mb-2`}
->
-  {addingObstacle
-    ? "✕ Cancel Obstacle Placement"
-    : "+ Test Obstacle"}
-</button>
-
-{addingObstacle && (
-  <p className="text-xs text-orange-600 bg-orange-50 border border-orange-200 rounded-lg p-3 mb-2">
-    🧱 Obstacle placement mode active.
-    <br />
-    Click any free cell on the map.
-  </p>
-)}
-
-{selectedObstacleDistance !== null && (
-  <div className="text-xs text-slate-600 bg-slate-100 rounded-lg p-3 mb-2">
-    <p className="font-semibold">
-      Last Test Obstacle
-    </p>
-
-    <p>
-      Distance from robot:{" "}
-      {selectedObstacleDistance.toFixed(2)}
-      {" "}cells
-    </p>
-  </div>
-)}
 
                 <button
-                  onClick={
-                    addTestHazard
-                  }
+                  onClick={() => {
+                    if (!activeRobot.position) {
+                      alert(`Set ${activeRobotId}'s position first.`);
+                      return;
+                    }
+
+                    setAddingObstacle((previous) => !previous);
+                    setSelectedObstacleDistance(null);
+                  }}
+                  className={`w-full ${
+                    addingObstacle
+                      ? "bg-red-500 hover:bg-red-600"
+                      : "bg-orange-500 hover:bg-orange-600"
+                  } text-white py-2 rounded-lg mb-2`}
+                >
+                  {addingObstacle
+                    ? "Cancel Obstacle Placement"
+                    : "+ Test Obstacle"}
+                </button>
+
+                {addingObstacle && (
+                  <p className="text-xs text-orange-600 bg-orange-50 rounded-lg p-3 mb-2">
+                    Click a free map cell to place an obstacle relative to{" "}
+                    {activeRobotId}.
+                  </p>
+                )}
+
+                {selectedObstacleDistance !== null && (
+                  <div className="text-xs text-slate-600 bg-slate-100 rounded-lg p-3 mb-2">
+                    Distance from {activeRobotId}:{" "}
+                    {selectedObstacleDistance.toFixed(2)} cells
+                  </div>
+                )}
+
+                <button
+                  onClick={addTestHazard}
                   className="w-full bg-yellow-500 hover:bg-yellow-600 text-white py-2 rounded-lg"
                 >
                   + Test Gas Hazard
                 </button>
               </div>
             </div>
-          </div>
-          {/* =================================================
-              MAP
-          ================================================= */}
-          <div className="lg:col-span-3">
+          </aside>
+
+          {/* MAP */}
+          <section className="lg:col-span-3">
             <div className="bg-white rounded-2xl shadow-lg p-5">
-              <div className="flex justify-between mb-4">
+              <div className="flex justify-between mb-4 gap-4">
                 <div>
                   <h2 className="text-xl font-bold text-slate-800">
                     Environment Map
                   </h2>
+
                   <p className="text-sm text-gray-500">
-                    {areaLength &&
-                    areaWidth
+                    {areaLength && areaWidth
                       ? `${areaLength}m × ${areaWidth}m`
                       : "Actual dimensions not defined"}
                   </p>
-                </div>
-                <div className="text-right">
-                  <p className="text-xs text-slate-400">
-                    Environment Sync
+
+                  <p className="text-xs text-slate-500 mt-1">
+                    R1: left half · R2: right half
                   </p>
+                </div>
+
+                <div className="text-right">
+                  <p className="text-xs text-slate-400">Environment Sync</p>
                   <p
                     className={`text-sm font-semibold ${
-                      sensorConnected
-                        ? "text-green-600"
-                        : "text-red-500"
+                      sensorConnected ? "text-green-600" : "text-red-500"
                     }`}
                   >
-                    {sensorConnected
-                      ? "LIVE"
-                      : "OFFLINE"}
+                    {sensorConnected ? "LIVE" : "OFFLINE"}
                   </p>
                 </div>
               </div>
-              {/* =================================================
-                  GRID
-              ================================================= */}
+
+              {/* GRID */}
               <div
-                className="grid gap-[2px] bg-slate-300 p-2 rounded shadow-lg w-fit mx-auto"
+                className="grid gap-[2px] bg-slate-300 p-2 rounded shadow-lg w-fit max-w-full mx-auto overflow-auto"
                 style={{
-                  gridTemplateColumns:
-                    `repeat(${currentGrid[0].length}, 24px)`,
+                  gridTemplateColumns: `repeat(${currentGrid[0].length}, 24px)`,
                 }}
               >
-                {currentGrid.map(
-                  (row, i) =>
-                    row.map(
-                      (_, j) => {
-                        const isRobot =
-                          robotPosition?.[0] ===
-                            i &&
-                          robotPosition?.[1] ===
-                            j;
-                        const isA =
-                          pointA?.[0] === i &&
-                          pointA?.[1] === j;
+                {currentGrid.map((row, i) =>
+                  row.map((cell, j) => {
+                    const isR1 =
+                      robots.R1.position?.[0] === i &&
+                      robots.R1.position?.[1] === j;
 
-                        const isB =
-                          pointB?.[0] === i &&
-                          pointB?.[1] === j;
-                        const isRescuePath =
-                          rescuePath.some(
-                            (p) =>
-                              p[0] === i &&
-                              p[1] === j
-                          );
-                        const isVisited =
-                          visited.some(
-                            (v) =>
-                              v[0] === i &&
-                              v[1] === j
-                          );
-                        const isCoverageVisited =
-                          coverageVisited.some(
-                            (v) =>
-                              v[0] === i &&
-                              v[1] === j
-                          );
-                        const obstacle =
-                          obstacles.find(
-                            (o) =>
-                              o[0] === i &&
-                              o[1] === j
-                          );
-                        const hazard =
-                          hazards.find(
-                            (h) =>
-                              h.position?.[0] ===
-                                i &&
-                              h.position?.[1] ===
-                                j
-                          );
-                        return (
-                          <div
-                            key={`${i}-${j}`}
-                            onClick={() =>
-                              handleCellClick(
-                                i,
-                                j
-                              )
-                            }
-                            className="group w-6 h-6 flex items-center justify-center text-[13px] cursor-pointer relative"
-                            style={{
-  backgroundColor:
-    isRobot
-      ? "#a855f7"
-      : obstacle
-      ? "#f97316"
-      : currentGrid[i][j] === 1
-      ? "black"
-      : isA
-      ? "#22c55e"
-      : isB
-      ? "#ef4444"
-      : hazard
-      ? "#facc15"
-      : isRescuePath
-      ? "#38bdf8"
-      : isVisited
-      ? "#bae6fd"
-      : isCoverageVisited
-      ? "#86efac"
-      : "white",
+                    const isR2 =
+                      robots.R2.position?.[0] === i &&
+                      robots.R2.position?.[1] === j;
 
-  border:
-    isRobot && isCoverageVisited
-      ? "3px solid #22c55e"
-      : "1px solid #e2e8f0",
-}}
-                          >
-                            {isRobot &&
-                              "🤖"}
-                            {isA &&
-                              !isRobot &&
-                              "A"}
-                            {isB &&
-                              !isRobot &&
-                              "B"}
-                            {hazard &&
-                              !isRobot &&
-                              "⚠️"}
-                            {hazard && (
-                              <div className="hidden group-hover:block absolute z-50 bg-slate-900 text-white text-xs p-3 rounded-lg w-56 left-7 top-0 shadow-xl">
-                                <p className="font-bold text-yellow-400 mb-1">
-                                  {hazard.type}
-                                </p>
-                                <p>
-                                  Value:
-                                  {" "}
-                                  {hazard.value}
-                                </p>
-                                <p>
-                                  Severity:
-                                  {" "}
-                                  {hazard.severity}
-                                </p>
-                                <p className="mt-1 text-slate-300">
-                                  {hazard.description}
-                                </p>
-                              </div>
-                            )}
-                            {obstacle && !isRobot && (
-                              <div className="hidden group-hover:block absolute z-40 bg-slate-900 text-white text-xs p-2 rounded left-7 top-0 whitespace-nowrap">
-                                Obstacle detected
-                              </div>
-                            )}
+                    const isA = pointA?.[0] === i && pointA?.[1] === j;
+                    const isB = pointB?.[0] === i && pointB?.[1] === j;
+
+                    const isRescuePath = rescuePath.some(
+                      (p) => p[0] === i && p[1] === j
+                    );
+
+                    const isVisited = visited.some(
+                      (v) => v[0] === i && v[1] === j
+                    );
+
+                    const isR1Visited = robots.R1.coverageVisited.some(
+                      (v) => v[0] === i && v[1] === j
+                    );
+
+                    const isR2Visited = robots.R2.coverageVisited.some(
+                      (v) => v[0] === i && v[1] === j
+                    );
+
+                    const obstacle = obstacles.find(
+                      (o) => o[0] === i && o[1] === j
+                    );
+
+                    const hazard = hazards.find(
+                      (h) =>
+                        h.position?.[0] === i &&
+                        h.position?.[1] === j
+                    );
+
+                    const cellReadings = (cellSensorReadings || [])
+                      .filter(
+                        (reading) =>
+                          Number(reading.row) === i &&
+                          Number(reading.col) === j
+                      )
+                      .sort(
+                        (a, b) =>
+                          new Date(b.recordedAt).getTime() -
+                          new Date(a.recordedAt).getTime()
+                      );
+
+                    const latestReading = cellReadings[0];
+
+                    let backgroundColor = "white";
+
+                    if (cell === 1) backgroundColor = "black";
+                    else if (obstacle) backgroundColor = "#f97316";
+                    else if (isR1) backgroundColor = "#a855f7";
+                    else if (isR2) backgroundColor = "#0ea5e9";
+                    else if (isA) backgroundColor = "#22c55e";
+                    else if (isB) backgroundColor = "#ef4444";
+                    else if (hazard) backgroundColor = "#facc15";
+                    else if (isRescuePath) backgroundColor = "#38bdf8";
+                    else if (isR1Visited) backgroundColor = "#c4b5fd";
+                    else if (isR2Visited) backgroundColor = "#7dd3fc";
+                    else if (isVisited) backgroundColor = "#bae6fd";
+
+                    
+                    return (
+                      <div
+                        key={`${i}-${j}`}
+                        onClick={() => handleCellClick(i, j)}
+                        className="group w-6 h-6 flex items-center justify-center text-[13px] cursor-pointer relative"
+                        style={{
+                          backgroundColor,
+                          border:
+                            (isR1 || isR2) &&
+                            activeRobotId === (isR1 ? "R1" : "R2")
+                              ? "2px solid #f8fafc"
+                              : "1px solid #e2e8f0",
+                        }}
+                      >
+                        {isR1 && "🤖"}
+                        {isR2 && "🤖"}
+                        {isA && !isR1 && !isR2 && "A"}
+                        {isB && !isR1 && !isR2 && "B"}
+                        {hazard && !isR1 && !isR2 && "⚠️"}
+
+                        {hazard && (
+                          <div className="hidden group-hover:block absolute z-50 bg-slate-900 text-white text-xs p-3 rounded-lg w-56 left-7 top-0 shadow-xl">
+                            <p className="font-bold text-yellow-400 mb-1">
+                              {hazard.type}
+                            </p>
+                            <p>Value: {hazard.value}</p>
+                            <p>Severity: {hazard.severity}</p>
+                            <p className="mt-1 text-slate-300">
+                              {hazard.description}
+                            </p>
                           </div>
-                        );
-                      }
-                    )
+                        )}
+
+                        {obstacle && (
+                          <div className="hidden group-hover:block absolute z-40 bg-slate-900 text-white text-xs p-2 rounded left-7 top-0 whitespace-nowrap">
+                            Obstacle detected
+                          </div>
+                        )}
+
+                        {/* SENSOR READINGS TOOLTIP */}
+                        <div className="hidden group-hover:block absolute z-[60] bg-slate-900 text-white text-xs p-3 rounded-lg w-64 left-7 top-0 shadow-xl pointer-events-none">
+                          <p className="font-bold text-cyan-300 mb-2">
+                            Cell ({i}, {j}) — Sensor Readings
+                          </p>
+
+                          {latestReading ? (
+                            <>
+                              <p>
+                                Ultrasonic: {latestReading.ultrasonic ?? "N/A"} cm
+                              </p>
+                              <p>
+                                Gas: {latestReading.gas ?? "N/A"}
+                                {latestReading.gas != null ? " ppm" : ""}
+                              </p>
+                              <p>
+                                Temperature: {latestReading.temperature ?? "N/A"}
+                                {latestReading.temperature != null ? " °C" : ""}
+                              </p>
+                              <p>
+                                Humidity: {latestReading.humidity ?? "N/A"}
+                                {latestReading.humidity != null ? "%" : ""}
+                              </p>
+                              <p className="mt-2 text-slate-300">
+                                Robot: {latestReading.robotId || "Unknown"}
+                              </p>
+                              <p className="text-slate-300">
+                                Recorded:{" "}
+                                {latestReading.recordedAt
+                                  ? new Date(
+                                      latestReading.recordedAt
+                                    ).toLocaleString()
+                                  : "Unknown"}
+                              </p>
+                              {cellReadings.length > 1 && (
+                                <p className="mt-1 text-cyan-300">
+                                  {cellReadings.length} readings recorded ·
+                                  showing latest
+                                </p>
+                              )}
+                            </>
+                          ) : (
+                            <p className="text-slate-300">
+                              No readings recorded for this cell yet.
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
                 )}
-              </div>
-              {/* =================================================
-                  LEGEND
-              ================================================= */}
+                </div>
+
+              {/* LEGEND */}
               <div className="flex flex-wrap gap-5 mt-6 text-sm text-slate-700">
-                <div>🟪 Robot</div>
+                <div>🟪 R1</div>
+                <div>🟦 R2</div>
                 <div>🟧 Obstacle</div>
                 <div>⚠️ Hazard</div>
                 <div>🟩 Point A</div>
                 <div>🟥 Point B</div>
-                <div>🟦 Rescue Path</div>
-                <div>🩵 Dijkstra Visited</div>
-                <div>🟢 Coverage Visited</div>
+                <div>🩵 Rescue Path</div>
+                <div>🟣 R1 Visited</div>
+                <div>🔹 R2 Visited</div>
               </div>
-              {/* =================================================
-                  ROBOT STATUS
-              ================================================= */}
-              <div className="mt-6 bg-slate-950 rounded-xl p-4">
-                <div className="flex justify-between items-center">
-                  <div>
-                    <p className="text-sm text-slate-400">
-                      Robot Status
-                    </p>
-                    <p className="text-lg font-bold text-white">
-                      {robotStatus.mode}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-sm text-slate-400">
-                      Last Command
-                    </p>
-                    <p className="text-lg font-bold text-cyan-400">
-                      {robotStatus.lastCommand}
-                    </p>
-                  </div>
-                </div>
-              </div>
-              {/* =================================================
-                  LIVE ROBOT INFORMATION
-              ================================================= */}
-              <div className="mt-6 grid md:grid-cols-3 gap-4">
-                <div className="bg-purple-50 border border-purple-200 rounded-xl p-4">
-                  <p className="text-sm text-purple-500">
-                    Robot Position
-                  </p>
-                  <p className="text-lg font-bold text-purple-700">
-                    {robotPosition
-                      ? `(${robotPosition[0]}, ${robotPosition[1]})`
-                      : "--"}
 
-                  </p>
-                </div>
+              
+{/* HARP SWARM MONITOR */}
+<div className="mt-6 bg-slate-900 rounded-xl p-4">
+  <div className="flex justify-between items-center mb-4">
+    <div>
+      <h3 className="text-lg font-bold text-cyan-400">
+        HARP Swarm Monitor
+      </h3>
+      <p className="text-xs text-slate-400 mt-1">
+        Robot-to-robot health monitoring
+      </p>
+    </div>
+
+    <button
+      onClick={fetchHarpStatus}
+      className="bg-slate-700 hover:bg-slate-600 text-white text-sm px-3 py-2 rounded-lg"
+    >
+      Refresh
+    </button>
+  </div>
+
+  {harpError && (
+    <p className="text-sm text-red-300 bg-red-950 rounded-lg p-3 mb-3">
+      {harpError}
+    </p>
+  )}
+
+  {lastTakeoverResult && (
+  <div className="rounded-lg border border-cyan-800 bg-slate-800 p-3 mb-3">
+    <p className="font-bold text-cyan-300">
+      Failure: {lastTakeoverResult.failedRobotId}
+    </p>
+
+    <p className="text-sm text-slate-200 mt-1">
+      Surviving robot: {lastTakeoverResult.survivorId}
+    </p>
+
+    <p className="text-sm text-slate-200 mt-1">
+      {lastTakeoverResult.takeoverStarted === true
+        ? "Takeover started successfully."
+        : lastTakeoverResult.takeoverStarted === false
+        ? "Takeover has not started. Check the backend logs and queued targets."
+        : "Failure recorded. The endpoint did not report whether takeover started."}
+    </p>
+
+    {lastTakeoverResult.remainingCells !== null && (
+      <p className="text-xs text-slate-300 mt-2">
+        Newly queued cells: {lastTakeoverResult.remainingCells}
+      </p>
+    )}
+
+    {lastTakeoverResult.queuedCells !== null && (
+      <p className="text-xs text-slate-300">
+        Total queued cells: {lastTakeoverResult.queuedCells}
+      </p>
+    )}
+
+    {lastTakeoverResult.takeoverError && (
+      <p className="text-sm text-red-300 mt-2">
+        Error: {lastTakeoverResult.takeoverError}
+      </p>
+    )}
+  </div>
+)}
+
+  <div className="grid md:grid-cols-2 gap-3">
+    {ROBOT_IDS.map((robotId) => {
+      const harpRobot = harpStatus[robotId];
+      const state = harpRobot?.status || harpRobot?.state || "UNKNOWN";
+
+      const stateStyle =
+        state === "ONLINE"
+          ? "bg-green-900 text-green-300"
+          : state === "FAILED"
+          ? "bg-red-900 text-red-300"
+          : state === "OFFLINE"
+          ? "bg-orange-900 text-orange-300"
+          : "bg-slate-700 text-slate-300";
+
+      return (
+        <div
+          key={robotId}
+          className="border border-slate-700 rounded-lg p-3"
+        >
+          <div className="flex justify-between items-center mb-3">
+            <h4 className="font-bold text-white">{robotId}</h4>
+
+            <span
+              className={`text-xs font-bold px-2 py-1 rounded ${stateStyle}`}
+            >
+              {state}
+            </span>
+          </div>
+
+          <p className="text-xs text-slate-400 mb-1">
+            Last heartbeat
+          </p>
+          <p className="text-sm text-slate-200 mb-3">
+            {harpRobot?.lastHeartbeat
+              ? new Date(harpRobot.lastHeartbeat).toLocaleTimeString()
+              : "No heartbeat received"}
+          </p>
+
+          {harpRobot?.failureReason && (
+            <p className="text-xs text-red-300 mb-3 break-words">
+              Reason: {harpRobot.failureReason}
+            </p>
+          )}
+
+          <button
+            onClick={() => simulateHarpFailure(robotId)}
+            disabled={Boolean(simulatingFailure)}
+            className="w-full bg-red-600 hover:bg-red-700 disabled:bg-slate-600 text-white text-sm py-2 rounded-lg"
+          >
+            {simulatingFailure === robotId
+              ? "Reporting failure..."
+              : `Simulate ${robotId} Failure`}
+          </button>
+        </div>
+      );
+    })}
+  </div>
+
+  <p className="text-xs text-slate-400 mt-3">
+  Failure simulation requests the backend to record the failure
+  and initiate survivor takeover. Physical shutdown and takeover
+  depend on robot connectivity, the active coverage run, and a
+  valid route.
+</p>
+</div>
+
+              {/* ROBOT STATUS CARDS */}
+              <div className="mt-6 grid md:grid-cols-2 gap-4">
+                {ROBOT_IDS.map((robotId) => {
+                  const robot = robots[robotId];
+
+                  return (
+                    <div
+                      key={robotId}
+                      className="bg-slate-950 rounded-xl p-4"
+                    >
+                      <h3 className="font-bold text-cyan-400 mb-3">
+                        Robot {robotId}
+                      </h3>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <p className="text-sm text-slate-400">Connection</p>
+                          <p className="font-bold text-white">
+                            {robot.status}
+                          </p>
+                        </div>
+
+                        <div>
+                          <p className="text-sm text-slate-400">Mode</p>
+                          <p className="font-bold text-white">
+                            {robot.mode}
+                          </p>
+                        </div>
+
+                        <div>
+                          <p className="text-sm text-slate-400">Position</p>
+                          <p className="font-bold text-white">
+                            {robot.position
+                              ? `(${robot.position[0]}, ${robot.position[1]})`
+                              : "--"}
+                          </p>
+                        </div>
+
+                        <div>
+                          <p className="text-sm text-slate-400">Last Command</p>
+                          <p className="font-bold text-cyan-400">
+                            {robot.lastCommand}
+                          </p>
+                        </div>
+                      </div>
+
+                      {robot.coverageRunning &&
+                        !robot.coverageWaitingForReplan && (
+                          <p className="text-sm text-cyan-300 mt-3">
+                            Coverage running · {robot.coverageProgress}%
+                          </p>
+                        )}
+
+                      {robot.coverageWaitingForReplan && (
+                        <p className="text-sm text-orange-300 mt-3">
+                          Stopped while waiting for an adaptive path.
+                        </p>
+                      )}
+
+                      {robot.coverageComplete && (
+                        <p className="text-sm text-green-300 mt-3">
+                          Coverage completed.
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* SHARED ENVIRONMENT INFORMATION */}
+              <div className="mt-6 grid md:grid-cols-2 gap-4">
                 <div className="bg-orange-50 border border-orange-200 rounded-xl p-4">
-                  <p className="text-sm text-orange-500">
-                    Obstacles
-                  </p>
+                  <p className="text-sm text-orange-500">Obstacles</p>
                   <p className="text-lg font-bold text-orange-700">
                     {obstacles.length}
                   </p>
                 </div>
+
                 <div className="bg-yellow-50 border border-yellow-200 rounded-xl p-4">
-                  <p className="text-sm text-yellow-600">
-                    Hazards
-                  </p>
+                  <p className="text-sm text-yellow-600">Hazards</p>
                   <p className="text-lg font-bold text-yellow-700">
                     {hazards.length}
                   </p>
                 </div>
               </div>
-              {/* =================================================
-    COVERAGE STATUS
-================================================= */}
 
-{coverageRunning &&
-  !coverageWaitingForReplan && (
-    <div className="mt-6 bg-cyan-50 border border-cyan-200 rounded-xl p-4">
+              {/* RESCUE AI ANALYSIS */}
+              {operationMode === "rescue" && (
+                <div className="mt-8">
+                  {explanation ? (
+                    <div className="bg-slate-950 rounded-2xl shadow-lg p-6">
+                      <div className="flex items-center gap-3 mb-4">
+                        <div className="w-10 h-10 rounded-full bg-cyan-500 flex items-center justify-center text-xl">
+                          🤖
+                        </div>
 
-      <div className="flex items-center gap-3">
-
-        <div className="w-3 h-3 bg-cyan-500 rounded-full animate-pulse" />
-
-        <p className="font-semibold text-cyan-700">
-          Robot is autonomously
-          scanning the environment...
-        </p>
-
-      </div>
-
-      <p className="text-sm text-cyan-600 mt-2">
-        Coverage:
-        {" "}
-        {coverageProgress}%
-      </p>
-
-    </div>
-  )}
-
-{/* =================================================
-    WAITING FOR ADAPTIVE REPLAN
-================================================= */}
-
-{coverageWaitingForReplan && (
-  <div className="mt-6 bg-orange-50 border border-orange-300 rounded-xl p-4">
-
-    <div className="flex items-center gap-3">
-
-      <div className="w-3 h-3 bg-orange-500 rounded-full animate-pulse" />
-
-      <p className="font-bold text-orange-700">
-        🛑 Robot waiting for new path
-      </p>
-
-    </div>
-
-    <p className="text-sm text-orange-600 mt-2">
-      An obstacle was detected.
-      The robot has stopped while the
-      backend generates a new adaptive
-      coverage path.
-    </p>
-
-    <p className="text-sm font-semibold text-orange-700 mt-2">
-      Current coverage:
-      {" "}
-      {coverageProgress}%
-    </p>
-
-  </div>
-)}
-
-{coverageComplete && (
-  <div className="mt-6 bg-green-50 border border-green-300 rounded-xl p-4">
-
-    <p className="font-bold text-green-700">
-      ✓ Entire accessible area covered
-    </p>
-
-    <p className="text-sm text-green-600 mt-1">
-      Sensor-detected obstacles
-      and hazards can now be
-      inspected on the environment
-      map.
-    </p>
-
-  </div>
-)}
-              {/* =================================================
-                  AI ANALYSIS
-              ================================================= */}
-              <div className="mt-8">
-                {explanation ? (
-                  <div className="bg-slate-950 rounded-2xl shadow-lg p-6">
-                    <div className="flex items-center gap-3 mb-4">
-                      <div className="w-10 h-10 rounded-full bg-cyan-500 flex items-center justify-center text-xl">
-                        🤖
+                        <div>
+                          <h3 className="text-xl font-bold text-cyan-400">
+                            AI Path Analysis
+                          </h3>
+                          <p className="text-sm text-slate-400">
+                            Gemini analysis of the rescue route
+                          </p>
+                        </div>
                       </div>
-                      <div>
-                        <h3 className="text-xl font-bold text-cyan-400">
-                          AI Path Analysis
-                        </h3>
-                        <p className="text-sm text-slate-400">
-                          Gemini analysis of the rescue route
+
+                      <div className="bg-slate-900 rounded-xl p-5">
+                        <p className="text-slate-200 leading-7 whitespace-pre-line">
+                          {explanation}
                         </p>
                       </div>
                     </div>
-                    <div className="bg-slate-900 rounded-xl p-5">
-                      <p className="text-slate-200 leading-7 whitespace-pre-line">
-                        {explanation}
+                  ) : (
+                    <div className="bg-white rounded-2xl shadow p-6 text-center">
+                      <p className="text-slate-500">
+                        Find a rescue path to generate AI analysis.
                       </p>
                     </div>
-                  </div>
-                ) : (
-                  <div className="bg-white rounded-2xl shadow p-6 text-center">
-                    <p className="text-slate-500">Find a rescue path to generate AI analysis.
-                    </p>
-                  </div>
-                )}
-              </div>
+                  )}
+                </div>
+              )}
             </div>
-          </div>
+          </section>
         </div>
-      </div>
+      </main>
     </div>
   );
 }
+
 export default MapEditor;
+

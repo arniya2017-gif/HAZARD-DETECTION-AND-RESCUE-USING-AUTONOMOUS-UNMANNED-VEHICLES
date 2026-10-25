@@ -1,3 +1,4 @@
+
 const {
   generateCoveragePath,
 } = require("../utils/coverage");
@@ -17,6 +18,7 @@ const generateCoverage = async (
     const {
       grid,
       start,
+      robotId = "R1",
     } = req.body;
 
 
@@ -24,14 +26,57 @@ const generateCoverage = async (
     // VALIDATION
     // =================================================
 
-    if (!grid) {
+    if (
+      !Array.isArray(grid) ||
+      grid.length === 0 ||
+      !Array.isArray(grid[0]) ||
+      grid[0].length === 0
+    ) {
 
       return res.status(400).json({
 
         success: false,
 
         message:
-          "Grid is required.",
+          "A valid grid is required.",
+
+      });
+
+    }
+
+
+    if (
+      !["R1", "R2"].includes(robotId)
+    ) {
+
+      return res.status(400).json({
+
+        success: false,
+
+        message:
+          "Invalid robotId. Use R1 or R2.",
+
+      });
+
+    }
+
+
+    if (
+      start !== undefined &&
+      (
+        !Array.isArray(start) ||
+        start.length !== 2 ||
+        !Number.isFinite(Number(start[0])) ||
+        !Number.isFinite(Number(start[1]))
+      )
+    ) {
+
+      return res.status(400).json({
+
+        success: false,
+
+        message:
+          "Start must contain a valid row and column.",
 
       });
 
@@ -56,6 +101,8 @@ const generateCoverage = async (
     return res.json({
 
       success: true,
+
+      robotId,
 
       coveragePath:
         result.path,

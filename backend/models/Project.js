@@ -1,263 +1,239 @@
+
 const mongoose = require("mongoose");
 
-const projectSchema =
-  new mongoose.Schema({
+const projectSchema = new mongoose.Schema({
 
-    // =================================================
-    // USER
-    // =================================================
+  // =================================================
+  // USER
+  // =================================================
 
-    user: {
+  user: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "User",
+    required: true,
+  },
 
-      type:
-        mongoose.Schema.Types.ObjectId,
+  // =================================================
+  // PROJECT NAME
+  // =================================================
 
-      ref:
-        "User",
+  projectName: {
+    type: String,
+    required: true,
+  },
 
-      required:
-        true,
+  // =================================================
+  // GRID
+  // =================================================
 
+  grid: {
+    type: Array,
+    required: true,
+  },
+
+  // =================================================
+  // ACTUAL AREA DIMENSIONS
+  // =================================================
+
+  actualLength: {
+    type: Number,
+    default: null,
+  },
+
+  actualWidth: {
+    type: Number,
+    default: null,
+  },
+
+  // =================================================
+  // HAZARDS
+  // =================================================
+
+  hazards: {
+    type: Array,
+    default: [],
+  },
+
+  // =================================================
+  // OBSTACLES
+  // =================================================
+
+  obstacles: {
+    type: Array,
+    default: [],
+  },
+
+  // =================================================
+  // ROBOT POSITION — LEGACY COMPATIBILITY
+  // =================================================
+
+  robotPosition: {
+    type: Array,
+    default: [],
+  },
+
+  robotHeading: {
+    type: String,
+    enum: ["NORTH", "EAST", "SOUTH", "WEST"],
+    default: "NORTH",
+  },
+
+  // =================================================
+  // INDIVIDUAL ROBOT POSITIONS
+  // =================================================
+
+  robotPositions: {
+    R1: {
+      type: Array,
+      default: [],
     },
-
-
-    // =================================================
-    // PROJECT NAME
-    // =================================================
-
-    projectName: {
-
-      type:
-        String,
-
-      required:
-        true,
-
+    R2: {
+      type: Array,
+      default: [],
     },
+  },
 
+  // =================================================
+  // INDIVIDUAL ROBOT HEADINGS
+  // =================================================
 
-    // =================================================
-    // GRID
-    // =================================================
-
-    grid: {
-
-      type:
-        Array,
-
-      required:
-        true,
-
+  robotHeadings: {
+    R1: {
+      type: String,
+      enum: ["NORTH", "EAST", "SOUTH", "WEST"],
+      default: "NORTH",
     },
-
-    // =================================================
-// ACTUAL AREA DIMENSIONS
-// =================================================
-
-actualLength: {
-
-  type:
-    Number,
-
-  default:
-    null,
-
-},
-
-actualWidth: {
-
-  type:
-    Number,
-
-  default:
-    null,
-
-},
-
-
-    // =================================================
-    // HAZARDS
-    // =================================================
-
-    hazards: {
-
-      type:
-        Array,
-
-      default:
-        [],
-
+    R2: {
+      type: String,
+      enum: ["NORTH", "EAST", "SOUTH", "WEST"],
+      default: "NORTH",
     },
+  },
 
+  
+  // =================================================
+  // LATEST SENSOR DATA
+  // =================================================
 
-    // =================================================
-    // OBSTACLES
-    // =================================================
-
-    obstacles: {
-
-      type:
-        Array,
-
-      default:
-        [],
-
+  sensorData: {
+    ultrasonic: {
+      type: Number,
+      default: null,
     },
-
-
-    // =================================================
-    // ROBOT POSITION
-    // =================================================
-
-    robotPosition: {
-
-      type:
-        Array,
-
-      default:
-        [],
-
+    gas: {
+      type: Number,
+      default: null,
     },
-
-    robotHeading: {
-  type: String,
-  enum: ["NORTH", "EAST", "SOUTH", "WEST"],
-  default: "NORTH",
-},
+    temperature: {
+      type: Number,
+      default: null,
+    },
+    humidity: {
+      type: Number,
+      default: null,
+    },
+  },
 
     // =================================================
-    // LATEST SENSOR DATA
-    // =================================================
+  // SENSOR READINGS RECORDED AT EACH MAP CELL
+  // =================================================
 
-    sensorData: {
-
-      ultrasonic: {
-
-        type:
-          Number,
-
-        default:
-          null,
-
+  cellSensorReadings: {
+    type: [
+      {
+        row: {
+          type: Number,
+          required: true,
+        },
+        col: {
+          type: Number,
+          required: true,
+        },
+        robotId: {
+          type: String,
+          enum: ["R1", "R2"],
+          default: "R1",
+        },
+        ultrasonic: {
+          type: Number,
+          default: null,
+        },
+        gas: {
+          type: Number,
+          default: null,
+        },
+        temperature: {
+          type: Number,
+          default: null,
+        },
+        humidity: {
+          type: Number,
+          default: null,
+        },
+        recordedAt: {
+          type: Date,
+          default: Date.now,
+        },
       },
+    ],
+    default: [],
+  },
 
-      gas: {
+  // =================================================
+  // THUMBNAIL
+  // =================================================
 
-        type:
-          Number,
+  thumbnail: {
+    type: String,
+    default: "",
+  },
 
-        default:
-          null,
+  // =================================================
+  // PATH
+  // =================================================
 
-      },
+  path: {
+    type: Array,
+    default: [],
+  },
 
-      temperature: {
+  // =================================================
+  // AI EXPLANATION
+  // =================================================
 
-        type:
-          Number,
+  explanation: {
+    type: String,
+    default: "",
+  },
 
-        default:
-          null,
+  // =================================================
+  // START
+  // =================================================
 
-      },
+  start: {
+    type: Array,
+    default: [],
+  },
 
-    },
+  // =================================================
+  // END
+  // =================================================
 
+  end: {
+    type: Array,
+    default: [],
+  },
 
-    // =================================================
-    // THUMBNAIL
-    // =================================================
+  // =================================================
+  // CREATED AT
+  // =================================================
 
-    thumbnail: {
+  createdAt: {
+    type: Date,
+    default: Date.now,
+  },
 
-      type:
-        String,
+});
 
-      default:
-        "",
+module.exports = mongoose.model("Project", projectSchema);
 
-    },
-
-
-    // =================================================
-    // PATH
-    // =================================================
-
-    path: {
-
-      type:
-        Array,
-
-      default:
-        [],
-
-    },
-
-
-    // =================================================
-    // AI EXPLANATION
-    // =================================================
-
-    explanation: {
-
-      type:
-        String,
-
-      default:
-        "",
-
-    },
-
-
-    // =================================================
-    // START
-    // =================================================
-
-    start: {
-
-      type:
-        Array,
-
-      default:
-        [],
-
-    },
-
-
-    // =================================================
-    // END
-    // =================================================
-
-    end: {
-
-      type:
-        Array,
-
-      default:
-        [],
-
-    },
-
-
-    // =================================================
-    // CREATED AT
-    // =================================================
-
-    createdAt: {
-
-      type:
-        Date,
-
-      default:
-        Date.now,
-
-    },
-
-  });
-
-
-module.exports =
-  mongoose.model(
-    "Project",
-    projectSchema
-  );

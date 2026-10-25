@@ -1,279 +1,290 @@
+
 import { useEffect, useState } from "react";
 import axios from "axios";
 import Navbar from "../components/Navbar";
 
+const ROBOT_IDS = ["R1", "R2"];
+
+const createInitialState = () => ({
+  status: "Checking...",
+  robotMode: "",
+  lastCommand: "STOP",
+  commandHistory: [],
+  connecting: false,
+  sending: false,
+});
+
 function RobotControl() {
-  const [status, setStatus] = useState("Checking...");
-  const [robotMode, setRobotMode] = useState("");
-  const [lastCommand, setLastCommand] = useState("STOP");
+  const [robots, setRobots] = useState({
+    R1: createInitialState(),
+    R2: createInitialState(),
+  });
 
-  // NEW
-  const [commandHistory, setCommandHistory] = useState([]);
+  // Update only the selected robot's state.
+  const updateRobot = (robotId, updates) => {
+    setRobots((previous) => ({
+      ...previous,
+      [robotId]: {
+        ...previous[robotId],
+        ...updates,
+      },
+    }));
+  };
 
   // ===================================
-  // Fetch Robot Status
+  // Fetch Status for a Specific Robot
   // ===================================
-  const fetchStatus = async () => {
+  const fetchStatus = async (robotId) => {
     try {
       const res = await axios.get(
-        "http://localhost:5000/api/robot/status"
+        `http://localhost:5000/api/robot/status?robotId=${robotId}`
       );
 
-      setStatus(
-        res.data.robotStatus.connected
-          ? "Connected"
-          : "Disconnected"
-      );
+      const robotStatus = res.data.robotStatus;
 
-      setRobotMode(res.data.robotStatus.mode);
-
-      setLastCommand(
-        res.data.robotStatus.lastCommand
-      );
+      updateRobot(robotId, {
+        status: robotStatus.connected ? "Connected" : "Disconnected",
+        robotMode: robotStatus.mode || "Simulation",
+        lastCommand: robotStatus.lastCommand || "STOP",
+      });
     } catch (err) {
-      console.log(err);
-      setStatus("Backend Offline");
+      console.error(`Failed to fetch ${robotId} status:`, err);
+
+      updateRobot(robotId, {
+        status: "Backend Offline",
+      });
     }
   };
 
+  // Fetch both robot statuses when the page loads.
   useEffect(() => {
-    fetchStatus();
+    ROBOT_IDS.forEach((robotId) => {
+      fetchStatus(robotId);
+    });
   }, []);
 
   // ===================================
-  // Connect Robot
+  // Connect a Specific Robot
   // ===================================
-  const connectRobot = async () => {
+  const connectRobot = async (robotId) => {
+    updateRobot(robotId, { connecting: true });
+
     try {
       const res = await axios.get(
-        "http://localhost:5000/api/robot/connect"
+        `http://localhost:5000/api/robot/connect?robotId=${robotId}`
       );
 
-      alert(res.data.message);
+      const robotStatus = res.data.robotStatus;
 
-      setStatus(
-        res.data.robotStatus.connected
-          ? "Connected"
-          : "Disconnected"
-      );
+      updateRobot(robotId, {
+        status: robotStatus.connected ? "Connected" : "Disconnected",
+        robotMode: robotStatus.mode || "Simulation",
+        lastCommand: robotStatus.lastCommand || "STOP",
+      });
 
-      setRobotMode(
-        res.data.robotStatus.mode
-      );
+      alert(`${robotId}: ${res.data.message}`);
     } catch (err) {
-      console.log(err);
-      alert("Connection failed");
+      console.error(`Failed to connect ${robotId}:`, err);
+      updateRobot(robotId, {
+        status: "Connection Failed",
+      });
+
+      alert(`Failed to connect ${robotId}. Check the backend and robot IP.`);
+    } finally {
+      updateRobot(robotId, { connecting: false });
     }
   };
 
   // ===================================
-  // Send Robot Command
+  // Send a Command to a Specific Robot
   // ===================================
-  const sendCommand = async (command) => {
+  const sendCommand = async (robotId, command) => {
+    updateRobot(robotId, { sending: true });
+
     try {
       const res = await axios.post(
         "http://localhost:5000/api/robot/send-command",
         {
+          robotId,
           command,
         }
       );
 
-      setLastCommand(command);
+      const robotStatus = res.data.robotStatus;
 
-      setRobotMode(
-        res.data.robotStatus.mode
-      );
-
-      setStatus(
-        res.data.robotStatus.connected
-          ? "Connected"
-          : "Disconnected"
-      );
-
-      // NEW: Add command to history
-      setCommandHistory((prev) => [
-        {
-          command,
-          time: new Date().toLocaleTimeString(),
-        },
-        ...prev,
-      ]);
-
+      updateRobot(robotId, {
+        lastCommand: command,
+        robotMode: robotStatus.mode || "Simulation",
+        status: robotStatus.connected ? "Connected" : "Disconnected",
+        commandHistory: [
+          {
+            command,
+            time: new Date().toLocaleTimeString(),
+          },
+          ...robots[robotId].commandHistory,
+        ],
+      });
     } catch (err) {
-      console.log(err);
-      alert("Failed to send command");
+      console.error(`Failed to send command to ${robotId}:`, err);
+      alert(`Failed to send the ${command} command to ${robotId}.`);
+    } finally {
+      updateRobot(robotId, { sending: false });
     }
+  };
+
+  // ===================================
+  // Render Controls for Each Robot
+  // ===================================
+  const renderRobotPanel = (robotId) => {
+    const robot = robots[robotId];
+
+    return (
+      <section
+        key={robotId}
+        className="bg-white rounded-2xl shadow-lg p-6"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
+          <h2 className="text-2xl font-bold text-slate-800">
+            Robot {robotId}
+          </h2>
+
+          <button
+            onClick={() => connectRobot(robotId)}
+            disabled={robot.connecting}
+            className="bg-green-600 hover:bg-green-700 disabled:bg-green-300 text-white px-5 py-3 rounded-xl font-semibold transition"
+          >
+            {robot.connecting ? "Connecting..." : "Connect Robot"}
+          </button>
+        </div>
+
+        {/* Robot Status */}
+        <div className="bg-slate-50 rounded-xl p-5 mb-6">
+          <h3 className="text-lg font-bold text-cyan-600 mb-4">
+            Robot Status
+          </h3>
+
+          <div className="space-y-3 text-slate-700">
+            <p>
+              <span className="font-bold text-slate-900">Connection: </span>
+              {robot.status}
+            </p>
+
+            <p>
+              <span className="font-bold text-slate-900">Mode: </span>
+              {robot.robotMode || "—"}
+            </p>
+
+            <p>
+              <span className="font-bold text-slate-900">Last Command: </span>
+              <span className="text-cyan-600 font-semibold">
+                {robot.lastCommand}
+              </span>
+            </p>
+          </div>
+        </div>
+
+        {/* Movement Controls */}
+        <div className="mb-6">
+          <h3 className="text-xl font-bold text-center text-slate-800 mb-6">
+            Movement Controls
+          </h3>
+
+          <div className="flex flex-col items-center gap-3">
+            <button
+              onClick={() => sendCommand(robotId, "FORWARD")}
+              disabled={robot.sending}
+              className="w-36 bg-cyan-500 hover:bg-cyan-600 disabled:opacity-50 text-white px-5 py-3 rounded-xl transition"
+            >
+              ↑ Forward
+            </button>
+
+            <div className="flex flex-wrap justify-center gap-3">
+              <button
+                onClick={() => sendCommand(robotId, "LEFT")}
+                disabled={robot.sending}
+                className="bg-cyan-500 hover:bg-cyan-600 disabled:opacity-50 text-white px-5 py-3 rounded-xl transition"
+              >
+                ← Left
+              </button>
+
+              <button
+                onClick={() => sendCommand(robotId, "STOP")}
+                disabled={robot.sending}
+                className="bg-red-500 hover:bg-red-600 disabled:opacity-50 text-white px-5 py-3 rounded-xl transition"
+              >
+                ■ Stop
+              </button>
+
+              <button
+                onClick={() => sendCommand(robotId, "RIGHT")}
+                disabled={robot.sending}
+                className="bg-cyan-500 hover:bg-cyan-600 disabled:opacity-50 text-white px-5 py-3 rounded-xl transition"
+              >
+                Right →
+              </button>
+            </div>
+
+            <button
+              onClick={() => sendCommand(robotId, "BACKWARD")}
+              disabled={robot.sending}
+              className="w-36 bg-cyan-500 hover:bg-cyan-600 disabled:opacity-50 text-white px-5 py-3 rounded-xl transition"
+            >
+              ↓ Backward
+            </button>
+          </div>
+        </div>
+
+        {/* Command History */}
+        <div className="border-t border-slate-200 pt-5">
+          <h3 className="text-xl font-bold text-slate-800 mb-4">
+            Command History
+          </h3>
+
+          {robot.commandHistory.length === 0 ? (
+            <p className="text-gray-500">No commands sent yet.</p>
+          ) : (
+            <div className="space-y-3 max-h-56 overflow-y-auto">
+              {robot.commandHistory.map((item, index) => (
+                <div
+                  key={`${item.time}-${item.command}-${index}`}
+                  className="flex justify-between gap-4 border-b border-gray-200 pb-2"
+                >
+                  <span className="font-semibold text-cyan-600">
+                    {item.command}
+                  </span>
+
+                  <span className="text-gray-500 text-sm">
+                    {item.time}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+    );
   };
 
   return (
     <div className="min-h-screen bg-slate-100">
       <Navbar />
 
-      <div className="max-w-5xl mx-auto p-8">
-
+      <main className="max-w-7xl mx-auto p-6 md:p-8">
         <h1 className="text-4xl font-bold text-slate-800 mb-2">
           Robot Control
         </h1>
 
         <p className="text-gray-600 mb-8">
-          Phase 1 — Wi-Fi Communication with ESP32
+          Phase 1 — Independent Wi-Fi Communication with Two ESP32 Robots
         </p>
 
-        <div className="flex justify-end mb-6">
-          <button
-            onClick={connectRobot}
-            className="bg-green-600 hover:bg-green-700 text-white px-6 py-3 rounded-xl font-semibold transition"
-          >
-            Connect Robot
-          </button>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+          {ROBOT_IDS.map((robotId) => renderRobotPanel(robotId))}
         </div>
-
-        {/* =========================
-            ROBOT STATUS
-        ========================== */}
-
-        <div className="bg-white rounded-2xl shadow-lg p-6 mb-8">
-
-          <h2 className="text-xl font-bold text-cyan-600 mb-4">
-            Robot Status
-          </h2>
-
-          <div className="space-y-3 text-lg text-slate-800">
-
-            <p>
-              <span className="font-bold text-slate-900">
-                Connection:
-              </span>{" "}
-              <span className="text-slate-700">
-                {status}
-              </span>
-            </p>
-
-            <p>
-              <span className="font-bold text-slate-900">
-                Mode:
-              </span>{" "}
-              <span className="text-slate-700">
-                {robotMode}
-              </span>
-            </p>
-
-            <p>
-              <span className="font-bold text-slate-900">
-                Last Command:
-              </span>{" "}
-              <span className="text-cyan-600 font-semibold">
-                {lastCommand}
-              </span>
-            </p>
-
-          </div>
-
-        </div>
-
-        {/* =========================
-            MOVEMENT CONTROLS
-        ========================== */}
-
-        <div className="bg-white rounded-2xl shadow-lg p-8">
-
-          <h2 className="text-2xl font-bold text-center mb-8 text-slate-800">
-            Movement Controls
-          </h2>
-
-          <div className="flex flex-col items-center gap-4">
-
-            <button
-              onClick={() => sendCommand("FORWARD")}
-              className="bg-cyan-500 text-white px-8 py-3 rounded-xl hover:bg-cyan-600 transition"
-            >
-              ↑ Forward
-            </button>
-
-            <div className="flex gap-5">
-
-              <button
-                onClick={() => sendCommand("LEFT")}
-                className="bg-cyan-500 text-white px-8 py-3 rounded-xl hover:bg-cyan-600 transition"
-              >
-                ← Left
-              </button>
-
-              <button
-                onClick={() => sendCommand("STOP")}
-                className="bg-red-500 text-white px-8 py-3 rounded-xl hover:bg-red-600 transition"
-              >
-                ■ Stop
-              </button>
-
-              <button
-                onClick={() => sendCommand("RIGHT")}
-                className="bg-cyan-500 text-white px-8 py-3 rounded-xl hover:bg-cyan-600 transition"
-              >
-                Right →
-              </button>
-
-            </div>
-
-            <button
-              onClick={() => sendCommand("BACKWARD")}
-              className="bg-cyan-500 text-white px-8 py-3 rounded-xl hover:bg-cyan-600 transition"
-            >
-              ↓ Backward
-            </button>
-
-          </div>
-
-        </div>
-
-        {/* =========================
-            COMMAND HISTORY
-        ========================== */}
-
-        <div className="bg-white rounded-2xl shadow-lg p-8 mt-8">
-
-          <h2 className="text-2xl font-bold text-slate-800 mb-6">
-            Command History
-          </h2>
-
-          {commandHistory.length === 0 ? (
-
-            <p className="text-gray-500">
-              No commands sent yet.
-            </p>
-
-          ) : (
-
-            <div className="space-y-3">
-
-              {commandHistory.map((item, index) => (
-
-                <div
-                  key={index}
-                  className="flex justify-between border-b border-gray-200 pb-2"
-                >
-
-                  <span className="font-semibold text-cyan-600">
-                    {item.command}
-                  </span>
-
-                  <span className="text-gray-500">
-                    {item.time}
-                  </span>
-
-                </div>
-
-              ))}
-
-            </div>
-
-          )}
-
-        </div>
-
-      </div>
+      </main>
     </div>
   );
 }
 
 export default RobotControl;
+

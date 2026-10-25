@@ -3,6 +3,7 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const connectDB = require("./config/db");
+const harpRoutes = require("./routes/harpRoutes");
 
 connectDB();
 
@@ -53,6 +54,8 @@ app.use(
   "/api/robot",
   require("./routes/robotRoutes")
 );
+
+app.use("/api/harp", harpRoutes);
 
 // ===========================
 // Sensor Communication

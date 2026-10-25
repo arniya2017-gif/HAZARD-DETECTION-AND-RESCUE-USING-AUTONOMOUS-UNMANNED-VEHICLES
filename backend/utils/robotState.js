@@ -1,41 +1,39 @@
-// =====================================================
-// SHARED ROBOT STATE
-// =====================================================
 
-const robotStatus = {
+const createRobotState = () => ({
   connected: false,
   mode: "Simulation",
   lastCommand: "STOP",
 
-  // ===================================================
-  // COVERAGE STATE
-  // ===================================================
-
+  // Coverage state
   coverageRunning: false,
   coveragePaused: false,
   coverageWaitingForReplan: false,
   coverageProgress: 0,
 
-  // Full generated coverage movement path
+  // Coverage paths and cells
   coveragePath: [],
-
-  // Unique cells that have actually been covered
   coverageVisited: [],
-
-  // Unique cells that need to be covered
   coverageTargets: [],
-
-  // Current robot position
+  harpTakeoverTargets: [],
   coverageCurrentPosition: null,
-
-  // Current index in the movement path
   coverageCurrentIndex: 0,
-
-  // Number of unique cells that must be covered
   coverageTotalCells: 0,
 
-  // Simulation timer
+  // Prevent callbacks from older runs
+  coverageRunId: 0,
+
+  // Independent simulation timer
   coverageTimer: null,
+});
+
+// Keep the original single-robot state temporarily.
+// Existing controllers still depend on these fields.
+const robotStatus = createRobotState();
+
+// New independent states for the two robots.
+robotStatus.robots = {
+  R1: createRobotState(),
+  R2: createRobotState(),
 };
 
 module.exports = robotStatus;

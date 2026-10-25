@@ -1,11 +1,13 @@
 const express = require("express");
 const router = express.Router();
 
+
 const {
   connectRobot,
   sendCommand,
   sendCoveragePath,
   stopCoverage,
+  resetCoverage,
   getRobotStatus,
   reportMovement,
   updateRobotPosition,
@@ -41,6 +43,12 @@ router.post(
 router.post(
   "/stop-coverage",
   stopCoverage
+);
+
+
+router.post(
+  "/reset-coverage",
+  resetCoverage
 );
 
 router.post(
