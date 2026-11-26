@@ -1,4 +1,3 @@
-
 import { useLocation, useParams } from "react-router-dom";
 import { useState, useEffect, useCallback } from "react";
 import axios from "axios";
@@ -76,6 +75,14 @@ function MapEditor() {
   const [rightDistance, setRightDistance] = useState("");
   const [frontDistance, setFrontDistance] = useState("");
   const [backDistance, setBackDistance] = useState("");
+
+  const [testHazards, setTestHazards] = useState([]);
+
+  const [hoveredCell, setHoveredCell] = useState(null);
+const [tooltipPosition, setTooltipPosition] = useState({
+  top: 10,
+  left: 10,
+});
 
   // =====================================================
   // OPERATION MODE
@@ -174,38 +181,53 @@ setCellSensorReadings(
   // FETCH STATUS FOR ONE ROBOT
   // =====================================================
 
-  const fetchRobotStatus = useCallback(
-    async (robotId) => {
-      try {
-        const res = await axios.get(
-          `${API}/robot/status?robotId=${robotId}`
-        );
+ const fetchRobotStatus = useCallback(
+  async (robotId) => {
+    try {
+      const res = await axios.get(
+        `${API}/robot/status?robotId=${robotId}`
+      );
 
-        if (!res.data?.success || !res.data.robotStatus) return;
+      if (!res.data?.success || !res.data.robotStatus) return;
 
-        const status = res.data.robotStatus;
+      const status = res.data.robotStatus;
 
-        updateRobot(robotId, {
-          connected: Boolean(status.connected),
-          status: status.connected
-            ? "Connected"
-            : status.mode === "Simulation"
-            ? "Simulation"
-            : "Disconnected",
-          mode: status.mode || "Simulation",
-          lastCommand: status.lastCommand || "STOP",
-        });
-      } catch (error) {
-        console.error(`${robotId} status error:`, error);
+      // During return-home, use the live return-home position.
+      // Otherwise, use the normal coverage position.
+      const livePosition =
+        status.returnHomeActive || status.returnedHome
+          ? status.returnHomeCurrentPosition
+          : status.coverageCurrentPosition;
 
-        updateRobot(robotId, {
-          status: "Backend Offline",
-          connected: false,
-        });
-      }
-    },
-    [updateRobot]
-  );
+      const validPosition =
+        Array.isArray(livePosition) && livePosition.length === 2
+          ? livePosition
+          : null;
+
+      updateRobot(robotId, {
+        connected: Boolean(status.connected),
+        status: status.connected
+          ? "Connected"
+          : status.mode === "Simulation"
+          ? "Simulation"
+          : "Disconnected",
+        mode: status.mode || "Simulation",
+        lastCommand: status.lastCommand || "STOP",
+
+        // Update the position displayed on the map.
+        ...(validPosition ? { position: validPosition } : {}),
+      });
+    } catch (error) {
+      console.error(`${robotId} status error:`, error);
+
+      updateRobot(robotId, {
+        status: "Backend Offline",
+        connected: false,
+      });
+    }
+  },
+  [updateRobot]
+);
 
   
  const fetchHarpStatus = useCallback(async () => {
@@ -339,13 +361,6 @@ const simulateHarpFailure = async (robotId) => {
           updates.coveragePath = data.coveragePath;
         }
 
-        if (
-          Array.isArray(data.currentPosition) &&
-          data.currentPosition.length === 2
-        ) {
-          updates.position = data.currentPosition;
-        }
-
         updateRobot(robotId, updates);
       } catch (error) {
         console.error(`${robotId} coverage status error:`, error);
@@ -372,20 +387,30 @@ const simulateHarpFailure = async (robotId) => {
   }, [projectId, fetchEnvironmentMap]);
 
   useEffect(() => {
+  ROBOT_IDS.forEach((robotId) => {
+    fetchRobotStatus(robotId);
+    fetchCoverageStatus(robotId);
+  });
+
+  // Update robot positions frequently for visible movement.
+  const positionInterval = setInterval(() => {
     ROBOT_IDS.forEach((robotId) => {
       fetchRobotStatus(robotId);
+    });
+  }, 500);
+
+  // Coverage information does not need to be fetched as frequently.
+  const coverageInterval = setInterval(() => {
+    ROBOT_IDS.forEach((robotId) => {
       fetchCoverageStatus(robotId);
     });
+  }, 2000);
 
-    const statusInterval = setInterval(() => {
-      ROBOT_IDS.forEach((robotId) => {
-        fetchRobotStatus(robotId);
-        fetchCoverageStatus(robotId);
-      });
-    }, 2000);
-
-    return () => clearInterval(statusInterval);
-  }, [fetchRobotStatus, fetchCoverageStatus]);
+  return () => {
+    clearInterval(positionInterval);
+    clearInterval(coverageInterval);
+  };
+}, [fetchRobotStatus, fetchCoverageStatus]);
 
   
   useEffect(() => {
@@ -982,27 +1007,27 @@ const simulateHarpFailure = async (robotId) => {
   // TEST HAZARD
   // =====================================================
 
-  const addTestHazard = () => {
-    const position = robots[activeRobotId].position;
+ const addTestHazard = (severity = "HIGH") => {
+  const position = robots[activeRobotId].position;
 
-    if (!position) {
-      alert(`Set ${activeRobotId}'s position first.`);
-      return;
-    }
+  if (!position) {
+    alert(`Set ${activeRobotId}'s position first.`);
+    return;
+  }
 
-    setHazards((previous) => [
-      ...previous,
-      {
-        id: Date.now(),
-        position: [...position],
-        type: "GAS",
-        value: "420 ppm",
-        severity: "HIGH",
-        description:
-          "MQ-2 detected gas concentration above the defined threshold.",
-      },
-    ]);
-  };
+  setTestHazards((previous) => [
+    ...previous,
+    {
+      id: Date.now(),
+      position: [...position],
+      type: "GAS",
+      value: severity === "CRITICAL" ? "850 ppm" : "420 ppm",
+      severity,
+      description: "Test gas hazard generated manually.",
+      status: "ACTIVE",
+    },
+  ]);
+};
 
   // =====================================================
   // MAP GUARD
@@ -1015,6 +1040,7 @@ const simulateHarpFailure = async (robotId) => {
       </div>
     );
   }
+  const displayedHazards = [...hazards, ...testHazards];
 
   // =====================================================
   // UI
@@ -1621,11 +1647,18 @@ const simulateHarpFailure = async (robotId) => {
                 )}
 
                 <button
-                  onClick={addTestHazard}
-                  className="w-full bg-yellow-500 hover:bg-yellow-600 text-white py-2 rounded-lg"
-                >
-                  + Test Gas Hazard
-                </button>
+  onClick={() => addTestHazard("HIGH")}
+  className="w-full bg-yellow-500 hover:bg-yellow-600 text-white py-2 rounded-lg mb-2 font-semibold"
+>
+  + Test High Hazard
+</button>
+
+<button
+  onClick={() => addTestHazard("CRITICAL")}
+  className="w-full bg-red-500 hover:bg-red-600 text-white py-2 rounded-lg mb-2 font-semibold"
+>
+  + Test Critical Hazard
+</button>
               </div>
             </div>
           </aside>
@@ -1702,11 +1735,22 @@ const simulateHarpFailure = async (robotId) => {
                       (o) => o[0] === i && o[1] === j
                     );
 
-                    const hazard = hazards.find(
-                      (h) =>
-                        h.position?.[0] === i &&
-                        h.position?.[1] === j
-                    );
+                    const cellHazards = displayedHazards.filter(
+  (h) =>
+    h.position?.[0] === i &&
+    h.position?.[1] === j
+);
+
+// Give CRITICAL hazards priority if multiple hazards
+// exist in the same cell.
+const hazard =
+  cellHazards.find(
+    (h) => String(h.severity ?? "").toUpperCase() === "CRITICAL"
+  ) ||
+  cellHazards.find(
+    (h) => String(h.severity ?? "").toUpperCase() === "HIGH"
+  ) ||
+  cellHazards[0];
 
                     const cellReadings = (cellSensorReadings || [])
                       .filter(
@@ -1730,7 +1774,13 @@ const simulateHarpFailure = async (robotId) => {
                     else if (isR2) backgroundColor = "#0ea5e9";
                     else if (isA) backgroundColor = "#22c55e";
                     else if (isB) backgroundColor = "#ef4444";
-                    else if (hazard) backgroundColor = "#facc15";
+                    else if (
+  String(hazard?.severity ?? "").toUpperCase() === "CRITICAL"
+) {
+  backgroundColor = "#ef4444";
+} else if (hazard) {
+  backgroundColor = "#facc15";
+}
                     else if (isRescuePath) backgroundColor = "#38bdf8";
                     else if (isR1Visited) backgroundColor = "#c4b5fd";
                     else if (isR2Visited) backgroundColor = "#7dd3fc";
@@ -1739,9 +1789,37 @@ const simulateHarpFailure = async (robotId) => {
                     
                     return (
                       <div
-                        key={`${i}-${j}`}
-                        onClick={() => handleCellClick(i, j)}
-                        className="group w-6 h-6 flex items-center justify-center text-[13px] cursor-pointer relative"
+  key={`${i}-${j}`}
+  onClick={() => handleCellClick(i, j)}
+  onMouseEnter={(event) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+
+    const tooltipWidth = 280;
+    const tooltipHeight = 260;
+
+    const left =
+      rect.right + tooltipWidth + 12 > window.innerWidth
+        ? Math.max(8, rect.left - tooltipWidth - 12)
+        : Math.min(rect.right + 12, window.innerWidth - tooltipWidth - 8);
+
+    const top = Math.max(
+      8,
+      Math.min(rect.top, window.innerHeight - tooltipHeight - 8)
+    );
+
+    setTooltipPosition({ top, left });
+
+    setHoveredCell({
+      row: i,
+      col: j,
+      hazard,
+      obstacle,
+      latestReading,
+      readingCount: cellReadings.length,
+    });
+  }}
+  onMouseLeave={() => setHoveredCell(null)}
+  className="group w-6 h-6 flex items-center justify-center text-[13px] cursor-pointer relative"
                         style={{
                           backgroundColor,
                           border:
@@ -1757,84 +1835,96 @@ const simulateHarpFailure = async (robotId) => {
                         {isB && !isR1 && !isR2 && "B"}
                         {hazard && !isR1 && !isR2 && "⚠️"}
 
-                        {hazard && (
-                          <div className="hidden group-hover:block absolute z-50 bg-slate-900 text-white text-xs p-3 rounded-lg w-56 left-7 top-0 shadow-xl">
-                            <p className="font-bold text-yellow-400 mb-1">
-                              {hazard.type}
-                            </p>
-                            <p>Value: {hazard.value}</p>
-                            <p>Severity: {hazard.severity}</p>
-                            <p className="mt-1 text-slate-300">
-                              {hazard.description}
-                            </p>
-                          </div>
-                        )}
-
-                        {obstacle && (
-                          <div className="hidden group-hover:block absolute z-40 bg-slate-900 text-white text-xs p-2 rounded left-7 top-0 whitespace-nowrap">
-                            Obstacle detected
-                          </div>
-                        )}
-
-                        {/* SENSOR READINGS TOOLTIP */}
-                        <div className="hidden group-hover:block absolute z-[60] bg-slate-900 text-white text-xs p-3 rounded-lg w-64 left-7 top-0 shadow-xl pointer-events-none">
-                          <p className="font-bold text-cyan-300 mb-2">
-                            Cell ({i}, {j}) — Sensor Readings
-                          </p>
-
-                          {latestReading ? (
-                            <>
-                              <p>
-                                Ultrasonic: {latestReading.ultrasonic ?? "N/A"} cm
-                              </p>
-                              <p>
-                                Gas: {latestReading.gas ?? "N/A"}
-                                {latestReading.gas != null ? " ppm" : ""}
-                              </p>
-                              <p>
-                                Temperature: {latestReading.temperature ?? "N/A"}
-                                {latestReading.temperature != null ? " °C" : ""}
-                              </p>
-                              <p>
-                                Humidity: {latestReading.humidity ?? "N/A"}
-                                {latestReading.humidity != null ? "%" : ""}
-                              </p>
-                              <p className="mt-2 text-slate-300">
-                                Robot: {latestReading.robotId || "Unknown"}
-                              </p>
-                              <p className="text-slate-300">
-                                Recorded:{" "}
-                                {latestReading.recordedAt
-                                  ? new Date(
-                                      latestReading.recordedAt
-                                    ).toLocaleString()
-                                  : "Unknown"}
-                              </p>
-                              {cellReadings.length > 1 && (
-                                <p className="mt-1 text-cyan-300">
-                                  {cellReadings.length} readings recorded ·
-                                  showing latest
-                                </p>
-                              )}
-                            </>
-                          ) : (
-                            <p className="text-slate-300">
-                              No readings recorded for this cell yet.
-                            </p>
-                          )}
-                        </div>
                       </div>
                     );
                   })
                 )}
                 </div>
 
+              {/* FLOATING CELL INFORMATION TOOLTIP */}
+{hoveredCell && (
+  <div
+    className="fixed z-[9999] bg-slate-900 text-white text-xs p-4 rounded-xl shadow-2xl w-[280px] pointer-events-none border border-slate-600"
+    style={{
+      top: tooltipPosition.top,
+      left: tooltipPosition.left,
+    }}
+  >
+    <p className="font-bold text-cyan-300 mb-2">
+      Cell ({hoveredCell.row}, {hoveredCell.col})
+    </p>
+
+    {hoveredCell.hazard && (
+      <div className="mb-3 border-b border-slate-700 pb-2">
+        <p className="font-bold text-yellow-400">
+          {hoveredCell.hazard.type} HAZARD
+        </p>
+        <p>Value: {hoveredCell.hazard.value}</p>
+        <p>Severity: {hoveredCell.hazard.severity}</p>
+        <p className="text-slate-300 mt-1">
+          {hoveredCell.hazard.description}
+        </p>
+      </div>
+    )}
+
+    {hoveredCell.obstacle && (
+      <p className="text-orange-400 mb-2">
+        Obstacle detected
+      </p>
+    )}
+
+    <p className="font-bold text-cyan-300 mb-2">
+      Sensor Readings
+    </p>
+
+    {hoveredCell.latestReading ? (
+      <>
+        <p>
+          Ultrasonic: {hoveredCell.latestReading.ultrasonic ?? "N/A"} cm
+        </p>
+        <p>
+          Gas: {hoveredCell.latestReading.gas ?? "N/A"}
+          {hoveredCell.latestReading.gas != null ? " ppm" : ""}
+        </p>
+        <p>
+          Temperature: {hoveredCell.latestReading.temperature ?? "N/A"}
+          {hoveredCell.latestReading.temperature != null ? " °C" : ""}
+        </p>
+        <p>
+          Humidity: {hoveredCell.latestReading.humidity ?? "N/A"}
+          {hoveredCell.latestReading.humidity != null ? "%" : ""}
+        </p>
+        <p className="mt-2 text-slate-300">
+          Robot: {hoveredCell.latestReading.robotId || "Unknown"}
+        </p>
+        <p className="text-slate-300">
+          Recorded:{" "}
+          {hoveredCell.latestReading.recordedAt
+            ? new Date(hoveredCell.latestReading.recordedAt).toLocaleString()
+            : "Unknown"}
+        </p>
+
+        {hoveredCell.readingCount > 1 && (
+          <p className="mt-2 text-cyan-300">
+            {hoveredCell.readingCount} readings recorded · showing latest
+          </p>
+        )}
+      </>
+    ) : (
+      <p className="text-slate-400">
+        No sensor readings recorded for this cell yet.
+      </p>
+    )}
+  </div>
+)}
+
               {/* LEGEND */}
               <div className="flex flex-wrap gap-5 mt-6 text-sm text-slate-700">
                 <div>🟪 R1</div>
                 <div>🟦 R2</div>
                 <div>🟧 Obstacle</div>
-                <div>⚠️ Hazard</div>
+                <div>🟨 High Hazard</div>
+<div>🟥 Critical Hazard</div>
                 <div>🟩 Point A</div>
                 <div>🟥 Point B</div>
                 <div>🩵 Rescue Path</div>
@@ -2054,7 +2144,7 @@ const simulateHarpFailure = async (robotId) => {
                 <div className="bg-yellow-50 border border-yellow-200 rounded-xl p-4">
                   <p className="text-sm text-yellow-600">Hazards</p>
                   <p className="text-lg font-bold text-yellow-700">
-                    {hazards.length}
+                    {displayedHazards.length}
                   </p>
                 </div>
               </div>

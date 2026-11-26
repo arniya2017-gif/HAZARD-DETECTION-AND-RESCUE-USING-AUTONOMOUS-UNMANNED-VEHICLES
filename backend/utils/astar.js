@@ -1,8 +1,9 @@
-// =====================================================
-// A* PATHFINDING
-// =====================================================
 
-function aStar(grid, start, end) {
+ // =====================================================
+ // A* PATHFINDING
+ // =====================================================
+
+function aStar(grid, start, end, blockedCells = []) {
 
   // ===================================================
   // VALIDATION
@@ -85,7 +86,26 @@ function aStar(grid, start, end) {
   }
 
   // ===================================================
-  // OBSTACLE CHECK
+  // HAZARD BLOCKED CELLS
+  // ===================================================
+
+  const hazardCellSet = new Set(
+    Array.isArray(blockedCells)
+      ? blockedCells
+          .filter(
+            (cell) =>
+              Array.isArray(cell) &&
+              cell.length === 2
+          )
+          .map(
+            (cell) =>
+              `${Number(cell[0])},${Number(cell[1])}`
+          )
+      : []
+  );
+
+  // ===================================================
+  // OBSTACLE AND HAZARD CHECK
   // ===================================================
 
   const isObstacle = (
@@ -101,14 +121,23 @@ function aStar(grid, start, end) {
 
     }
 
+    const isPhysicalObstacle =
+      Number(grid[row][col]) === 1;
+
+    const isHazard =
+      hazardCellSet.has(
+        `${row},${col}`
+      );
+
     return (
-      Number(grid[row][col]) === 1
+      isPhysicalObstacle ||
+      isHazard
     );
 
   };
 
   // ===================================================
-  // START / END CANNOT BE OBSTACLES
+  // START / END CANNOT BE OBSTACLES OR HAZARDS
   // ===================================================
 
   if (
@@ -117,7 +146,7 @@ function aStar(grid, start, end) {
   ) {
 
     console.log(
-      "❌ A* start or destination is an obstacle."
+      "❌ A* start or destination is blocked by an obstacle or hazard."
     );
 
     return {
@@ -309,7 +338,7 @@ function aStar(grid, start, end) {
       ) {
 
         console.log(
-          "❌ A* generated an invalid path containing an obstacle."
+          "❌ A* generated an invalid path containing an obstacle or hazard."
         );
 
         return {
@@ -360,7 +389,7 @@ function aStar(grid, start, end) {
       }
 
       // ---------------------------------------------
-      // NEVER ENTER OBSTACLE
+      // NEVER ENTER OBSTACLE OR HAZARD
       // ---------------------------------------------
 
       if (

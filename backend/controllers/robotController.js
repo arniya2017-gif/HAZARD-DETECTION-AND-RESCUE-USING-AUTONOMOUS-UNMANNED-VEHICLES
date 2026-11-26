@@ -1,7 +1,10 @@
-
 const axios = require("axios");
 const Project = require("../models/Project");
 const robotStatus = require("../utils/robotState");
+
+const {
+  findReturnHomePath,
+} = require("../utils/returnHome");
 
 const {
   generateAdaptiveCoveragePath,
@@ -43,6 +46,385 @@ const getRobotConfig = (robotId) => {
     ip: process.env.ESP32_R2_IP,
     port: process.env.ESP32_R2_PORT || 80,
   };
+};
+
+// =====================================================
+// START RETURN-HOME JOURNEY
+// =====================================================
+
+const simulateReturnHomeMovement = (projectId, robotId, runId) => {
+  const state = getRobotState(robotId);
+
+  if (state.returnHomeTimer) {
+    clearInterval(state.returnHomeTimer);
+    state.returnHomeTimer = null;
+  }
+
+  state.returnHomeTimer = setInterval(async () => {
+    try {
+      if (
+        state.returnHomeRunId !== runId ||
+        !state.returnHomeActive
+      ) {
+        clearInterval(state.returnHomeTimer);
+        state.returnHomeTimer = null;
+        return;
+      }
+
+      const project = await Project.findById(projectId);
+
+      if (!project) {
+        throw new Error("Project not found during return-home.");
+      }
+
+      const homePosition =
+        project.robotStartPositions?.[robotId];
+
+      const currentPosition =
+        getProjectRobotPosition(project, robotId);
+
+      if (!Array.isArray(homePosition) ||
+          !Array.isArray(currentPosition)) {
+        throw new Error("Home or current position is unavailable.");
+      }
+
+      const [row, col] = currentPosition;
+      const [homeRow, homeCol] = homePosition;
+
+      // Stop only after physically simulated arrival at home.
+      if (row === homeRow && col === homeCol) {
+        clearInterval(state.returnHomeTimer);
+        state.returnHomeTimer = null;
+
+        state.returnHomeActive = false;
+        state.returnHomeWaitingForReplan = false;
+        state.returnHomeCurrentPosition = [...homePosition];
+        state.returnHomeCurrentIndex =
+          state.returnHomePath.length - 1;
+
+        state.returnedHome = true;
+        state.missionComplete = true;
+        state.lastCommand = "STOP";
+        state.returnHomeError = null;
+
+        console.log(`[${robotId}] Returned to original home position.`);
+
+        return;
+      }
+
+      const grid = project.grid.map((gridRow) =>
+        gridRow.map(Number)
+      );
+
+      // Current cell is always allowed as the starting point.
+      grid[row][col] = 0;
+
+      let nextIndex = state.returnHomeCurrentIndex + 1;
+      let nextPosition = state.returnHomePath[nextIndex];
+
+      // Replan if the next cell is blocked or the path is exhausted.
+      if (
+        !nextPosition ||
+        !grid[nextPosition[0]] ||
+        grid[nextPosition[0]][nextPosition[1]] !== 0
+      ) {
+        const newPath = findReturnHomePath(
+          grid,
+          currentPosition,
+          homePosition
+        );
+
+        if (!newPath.length) {
+          throw new Error(
+            "No safe route to the original home position exists."
+          );
+        }
+
+        state.returnHomePath = newPath;
+        state.returnHomeCurrentIndex = 0;
+
+        console.log(`[${robotId}] Simulation return path replanned.`);
+
+        return;
+      }
+
+      // Move one grid cell towards home.
+      const updatedPosition = [
+        Number(nextPosition[0]),
+        Number(nextPosition[1]),
+      ];
+
+      saveRobotPosition(
+        project,
+        robotId,
+        updatedPosition
+      );
+
+      await project.save();
+
+      state.returnHomeCurrentPosition = updatedPosition;
+      state.returnHomeCurrentIndex = nextIndex;
+
+      console.log(
+        `[${robotId}] Simulation return position:`,
+        updatedPosition
+      );
+
+    } catch (error) {
+      console.error(
+        `[${robotId}] Simulation return-home error:`,
+        error.message
+      );
+
+      clearInterval(state.returnHomeTimer);
+      state.returnHomeTimer = null;
+
+      state.returnHomeActive = false;
+      state.returnHomeWaitingForReplan = false;
+      state.lastCommand = "STOP";
+      state.returnHomeError = error.message;
+      state.missionComplete = false;
+    }
+  }, 1000);
+};
+
+const startReturnHome = async (projectId, robotId) => {
+  const state = getRobotState(robotId);
+
+  try {
+    if (
+      state.coverageRunning ||
+      state.coverageWaitingForReplan ||
+      (state.harpTakeoverTargets || []).length > 0
+    ) {
+      return {
+        success: false,
+        message: "Coverage or HARP takeover is still pending.",
+      };
+    }
+
+    const project = await Project.findById(projectId);
+
+    if (!project) {
+      return {
+        success: false,
+        message: "Project not found.",
+      };
+    }
+
+    const currentPosition = getProjectRobotPosition(
+      project,
+      robotId
+    );
+
+    const homePosition =
+      project.robotStartPositions?.[robotId];
+
+    if (
+      !Array.isArray(currentPosition) ||
+      currentPosition.length !== 2 ||
+      !Array.isArray(homePosition) ||
+      homePosition.length !== 2
+    ) {
+      return {
+        success: false,
+        message:
+          "Current position or original home position is unavailable.",
+      };
+    }
+
+    const current = currentPosition.map(Number);
+    const home = homePosition.map(Number);
+
+    const grid = project.grid.map((row) =>
+      row.map(Number)
+    );
+
+    const rows = grid.length;
+    const cols = rows > 0 ? grid[0].length : 0;
+
+    const isValidCell = ([r, c]) =>
+      Number.isInteger(r) &&
+      Number.isInteger(c) &&
+      r >= 0 &&
+      r < rows &&
+      c >= 0 &&
+      c < cols;
+
+    if (!isValidCell(current) || !isValidCell(home)) {
+      return {
+        success: false,
+        message: "Current or home position is outside the grid.",
+      };
+    }
+
+    console.log(`\n[${robotId}] RETURN-HOME DEBUG`);
+    console.log("Current position:", current);
+    console.log("Saved original home:", home);
+
+    if (current[0] === home[0] && current[1] === home[1]) {
+      console.warn(
+        `[${robotId}] Current position already equals saved home. No return movement is necessary.`
+      );
+
+      return {
+        success: true,
+        alreadyHome: true,
+        robotId,
+        currentPosition: current,
+        homePosition: home,
+        message:
+          "Robot is already at its saved home position. Check the saved starting coordinates if this is unexpected.",
+      };
+    }
+
+    // Allow the robot's current cell to be traversed.
+    grid[current[0]][current[1]] = 0;
+
+    // The home cell must be free.
+    if (grid[home[0]][home[1]] !== 0) {
+      return {
+        success: false,
+        message: "The saved home position is blocked on the grid.",
+      };
+    }
+
+    const returnPath = findReturnHomePath(
+      grid,
+      current,
+      home
+    );
+
+    if (
+      !Array.isArray(returnPath) ||
+      returnPath.length < 2
+    ) {
+      state.returnHomeError =
+        "A valid return route could not be generated. Check the saved home position.";
+
+      state.lastCommand = "STOP";
+
+      console.error(
+        `[${robotId}] Invalid return path:`,
+        returnPath
+      );
+
+      return {
+        success: false,
+        message: state.returnHomeError,
+      };
+    }
+
+    // Verify that the generated path ends at the saved home.
+    const finalCell = returnPath[returnPath.length - 1];
+
+    if (
+      finalCell[0] !== home[0] ||
+      finalCell[1] !== home[1]
+    ) {
+      throw new Error(
+        "Generated return path does not end at the saved home position."
+      );
+    }
+
+    if (state.returnHomeTimer) {
+      clearInterval(state.returnHomeTimer);
+      state.returnHomeTimer = null;
+    }
+
+    state.returnHomeRunId =
+      (state.returnHomeRunId || 0) + 1;
+
+    const runId = state.returnHomeRunId;
+
+    state.returnHomePath = returnPath;
+    state.returnHomeCurrentIndex = 0;
+    state.returnHomeCurrentPosition = [...current];
+
+    state.returnHomeActive = true;
+    state.returnHomeWaitingForReplan = false;
+    state.returnedHome = false;
+    state.returnHomeError = null;
+    state.missionComplete = false;
+
+    state.coverageRunning = false;
+    state.coveragePaused = false;
+    state.lastCommand = "RETURN_HOME";
+
+    await project.save();
+
+    const { ip, port } = getRobotConfig(robotId);
+
+    if (state.mode === "Real Robot" && ip && state.connected) {
+      const response = await axios.post(
+        `http://${ip}:${port}/coverage`,
+        {
+          projectId,
+          robotId,
+          action: "RETURN_HOME",
+          path: returnPath,
+          start: current,
+          home,
+        },
+        {
+          timeout: 5000,
+        }
+      );
+
+      if (!response.data?.success) {
+        throw new Error(
+          response.data?.message ||
+          "ESP32 did not accept the return-home route."
+        );
+      }
+    } else {
+      state.mode = "Simulation";
+      state.connected = false;
+
+      simulateReturnHomeMovement(
+        projectId,
+        robotId,
+        runId
+      );
+    }
+
+    console.log(
+      `[${robotId}] Return-home route prepared:`,
+      returnPath
+    );
+
+    return {
+      success: true,
+      robotId,
+      mode: state.mode,
+      path: returnPath,
+      currentPosition: current,
+      homePosition: home,
+      message: "Return-home route prepared.",
+    };
+
+  } catch (error) {
+    if (state.returnHomeTimer) {
+      clearInterval(state.returnHomeTimer);
+      state.returnHomeTimer = null;
+    }
+
+    state.returnHomeActive = false;
+    state.returnHomeWaitingForReplan = false;
+    state.lastCommand = "STOP";
+    state.returnHomeError = error.message;
+    state.missionComplete = false;
+
+    console.error(
+      `[${robotId}] Return-home error:`,
+      error.message
+    );
+
+    return {
+      success: false,
+      message: error.message,
+    };
+  }
 };
 
 // Get a robot's position, falling back to the legacy
@@ -340,40 +722,26 @@ const simulateCoverageMovement = async (
         // -----------------------------------------------
 
         if (
-          state.coverageCurrentIndex >=
-          state.coveragePath.length
-        ) {
-          if (state.coverageTimer) {
-            clearInterval(state.coverageTimer);
-            state.coverageTimer = null;
-          }
+  state.coverageCurrentIndex >=
+  state.coveragePath.length
+) {
+  if (state.coverageTimer) {
+    clearInterval(state.coverageTimer);
+    state.coverageTimer = null;
+  }
 
-          state.coverageRunning = false;
-          state.coveragePaused = false;
-          state.lastCommand = "STOP";
+  state.coverageRunning = false;
+  state.coveragePaused = false;
+  state.lastCommand = "STOP";
 
-          const takeoverStarted = await replanHarpTakeover(
-            projectId,
-            robotId
-          );
+  await finishCoverageOrContinueHarp(
+    projectId,
+    robotId,
+    runId
+  );
 
-          if (takeoverStarted) {
-            return;
-          }
-
-          // Do not overwrite a newer run started while
-          // the takeover planner was working.
-          if (state.coverageRunId !== runId) {
-            return;
-          }
-
-          state.coverageProgress = 100;
-
-          console.log(
-            `${robotId}: Simulated coverage completed.`
-          );
-          return;
-        }
+  return;
+}
 
         const nextPosition =
           state.coveragePath[state.coverageCurrentIndex];
@@ -607,37 +975,26 @@ const simulateCoverageMovement = async (
         // -----------------------------------------------
 
         if (
-          state.coverageProgress >= 100 ||
-          state.coverageCurrentIndex >= state.coveragePath.length
-        ) {
-          if (state.coverageTimer) {
-            clearInterval(state.coverageTimer);
-            state.coverageTimer = null;
-          }
+  state.coverageProgress >= 100 ||
+  state.coverageCurrentIndex >= state.coveragePath.length
+) {
+  if (state.coverageTimer) {
+    clearInterval(state.coverageTimer);
+    state.coverageTimer = null;
+  }
 
-          state.coverageRunning = false;
-          state.coveragePaused = false;
-          state.lastCommand = "STOP";
+  state.coverageRunning = false;
+  state.coveragePaused = false;
+  state.lastCommand = "STOP";
 
-          const takeoverStarted = await replanHarpTakeover(
-            projectId,
-            robotId
-          );
+  await finishCoverageOrContinueHarp(
+    projectId,
+    robotId,
+    runId
+  );
 
-          if (takeoverStarted) {
-            return;
-          }
-
-          if (state.coverageRunId !== runId) {
-            return;
-          }
-
-          state.coverageProgress = 100;
-
-          console.log(
-            `${robotId}: Coverage simulation completed.`
-          );
-        }
+  return;
+}
       } catch (tickError) {
         console.error(
           `${robotId}: Coverage tick error:`,
@@ -774,12 +1131,12 @@ const sendCoveragePath = async (req, res) => {
     } = req.body;
 
     console.log("[COVERAGE REQUEST DEBUG]", {
-  robotId,
-  projectId,
-  action,
-  pathIsArray: Array.isArray(path),
-  pathLength: Array.isArray(path) ? path.length : null,
-});
+      robotId,
+      projectId,
+      action,
+      pathIsArray: Array.isArray(path),
+      pathLength: Array.isArray(path) ? path.length : null,
+    });
 
     if (!projectId) {
       return res.status(400).json({
@@ -791,8 +1148,7 @@ const sendCoveragePath = async (req, res) => {
     if (!["start", "resume", "restart"].includes(action)) {
       return res.status(400).json({
         success: false,
-        message:
-          "Action must be start, resume, or restart.",
+        message: "Action must be start, resume, or restart.",
       });
     }
 
@@ -816,8 +1172,7 @@ const sendCoveragePath = async (req, res) => {
     if (!validPath) {
       return res.status(400).json({
         success: false,
-        message:
-          "Coverage path contains invalid coordinates.",
+        message: "Coverage path contains invalid coordinates.",
       });
     }
 
@@ -836,8 +1191,7 @@ const sendCoveragePath = async (req, res) => {
     ) {
       return res.status(400).json({
         success: false,
-        message:
-          "There is no existing coverage path to resume.",
+        message: "There is no existing coverage path to resume.",
       });
     }
 
@@ -858,8 +1212,7 @@ const sendCoveragePath = async (req, res) => {
       const seen = new Set();
 
       return cells.filter((cell) => {
-        const key =
-          `${Number(cell[0])},${Number(cell[1])}`;
+        const key = `${Number(cell[0])},${Number(cell[1])}`;
 
         if (seen.has(key)) {
           return false;
@@ -871,30 +1224,53 @@ const sendCoveragePath = async (req, res) => {
     };
 
     if (action === "start" || action === "restart") {
-      state.coverageVisited = [];
-      state.coverageProgress = 0;
-      state.coverageTargets =
-        uniqueCells(normalisedPath);
-      state.coverageTotalCells =
-        state.coverageTargets.length;
-    } else {
-      if (!Array.isArray(state.coverageVisited)) {
-        state.coverageVisited = [];
-      }
+  state.coverageVisited = [];
+  state.coverageProgress = 0;
+  state.coverageTargets = uniqueCells(normalisedPath);
+  state.coverageTotalCells = state.coverageTargets.length;
 
-      if (
-        !Array.isArray(state.coverageTargets) ||
-        state.coverageTargets.length === 0
-      ) {
-        state.coverageTargets =
-          uniqueCells(normalisedPath);
-      }
+  // The first cell of the coverage path is the mission's
+  // original starting position.
+  const originalHome = [...normalisedPath[0]];
 
-      if (!state.coverageTotalCells) {
-        state.coverageTotalCells =
-          state.coverageTargets.length;
-      }
-    }
+  if (!project.robotStartPositions) {
+    project.robotStartPositions = {};
+  }
+
+  project.robotStartPositions[robotId] = originalHome;
+
+  console.log(`[${robotId}] NEW MISSION POSITION DEBUG`);
+  console.log("Request start:", coverageStart);
+  console.log("Coverage path first cell:", normalisedPath[0]);
+  console.log("Saved original home:", originalHome);
+
+  // Reset return-home state for the new mission.
+  state.returnHomeActive = false;
+  state.returnHomePath = [];
+  state.returnHomeCurrentIndex = 0;
+  state.returnHomeWaitingForReplan = false;
+  state.returnHomeCurrentPosition = [...originalHome];
+  state.returnedHome = false;
+  state.missionComplete = false;
+  state.returnHomeError = null;
+  state.completionHandling = false;
+
+} else {
+  if (!Array.isArray(state.coverageVisited)) {
+    state.coverageVisited = [];
+  }
+
+  if (
+    !Array.isArray(state.coverageTargets) ||
+    state.coverageTargets.length === 0
+  ) {
+    state.coverageTargets = uniqueCells(normalisedPath);
+  }
+
+  if (!state.coverageTotalCells) {
+    state.coverageTotalCells = state.coverageTargets.length;
+  }
+}
 
     if (state.coverageTimer) {
       clearInterval(state.coverageTimer);
@@ -914,11 +1290,7 @@ const sendCoveragePath = async (req, res) => {
     state.coverageWaitingForReplan = false;
     state.lastCommand = "COVERAGE";
 
-    saveRobotPosition(
-      project,
-      robotId,
-      coverageStart
-    );
+    saveRobotPosition(project, robotId, coverageStart);
 
     await project.save();
 
@@ -939,8 +1311,7 @@ const sendCoveragePath = async (req, res) => {
       return res.json({
         success: true,
         action,
-        message:
-          `Coverage ${action}ed in simulation mode.`,
+        message: `Coverage ${action}ed in simulation mode.`,
         robotId,
         mode: "Simulation",
         coverageRunning: true,
@@ -956,23 +1327,23 @@ const sendCoveragePath = async (req, res) => {
     // -----------------------------------------------
 
     const selectedHeading =
-  project.robotHeadings?.[robotId] ||
-  project.robotHeading ||
-  "NORTH";
+      project.robotHeadings?.[robotId] ||
+      project.robotHeading ||
+      "NORTH";
 
-const response = await axios.post(
-  `http://${ip}:${port}/coverage`,
-  {
-    projectId,
-    robotId,
-    path: normalisedPath,
-    start: coverageStart,
-    heading: selectedHeading,
-    totalCells: state.coverageTotalCells,
-    action,
-  },
-  { timeout: 10000 }
-);
+    const response = await axios.post(
+      `http://${ip}:${port}/coverage`,
+      {
+        projectId,
+        robotId,
+        path: normalisedPath,
+        start: coverageStart,
+        heading: selectedHeading,
+        totalCells: state.coverageTotalCells,
+        action,
+      },
+      { timeout: 10000 }
+    );
 
     state.mode = "Real Robot";
     state.connected = true;
@@ -980,8 +1351,7 @@ const response = await axios.post(
     return res.json({
       success: true,
       action,
-      message:
-        "Coverage request accepted by ESP32.",
+      message: "Coverage request accepted by ESP32.",
       robotId,
       mode: "Real Robot",
       coverageRunning: state.coverageRunning,
@@ -991,7 +1361,8 @@ const response = await axios.post(
       coverageTotalCells: state.coverageTotalCells,
       robotResponse: response.data,
     });
-   } catch (error) {
+
+  } catch (error) {
     console.error(`${robotId}: Coverage Send Error:`, error.message);
 
     console.error("[COVERAGE SEND FAILURE]", {
@@ -1287,20 +1658,29 @@ const getRobotStatus = (req, res) => {
     });
   }
 
+  // Remove internal timer handles before sending state to the frontend.
+  const getPublicState = (state) => {
+    const {
+      coverageTimer,
+      returnHomeTimer,
+      ...publicState
+    } = state;
+
+    return publicState;
+  };
+
   const state = getRobotState(robotId);
 
-  // Exclude internal timer handles and other non-serialisable
-  // runtime objects from the API response.
-  const {
-    coverageTimer,
-    ...publicState
-  } = state;
+  const robots = {
+    R1: getPublicState(getRobotState("R1")),
+    R2: getPublicState(getRobotState("R2")),
+  };
 
   return res.status(200).json({
     success: true,
     robotId,
-    robotStatus: publicState,
-    robots: robotStatus.robots,
+    robotStatus: getPublicState(state),
+    robots,
   });
 };
 
@@ -1587,7 +1967,12 @@ const updateRobotPosition = async (req, res) => {
       heading
     );
 
-    state.coverageCurrentPosition = [row, col];
+    // Keep coverage and return-home positions separate.
+if (state.returnHomeActive) {
+  state.returnHomeCurrentPosition = [row, col];
+} else {
+  state.coverageCurrentPosition = [row, col];
+}
 
     if (state.coverageRunning) {
       if (!Array.isArray(state.coverageVisited)) {
@@ -2328,6 +2713,283 @@ const runId = state.coverageRunId;
   }
 };
 
+const finishCoverageOrContinueHarp = async (
+  projectId,
+  robotId,
+  runId
+) => {
+  const state = getRobotState(robotId);
+
+  await replanHarpTakeover(projectId, robotId);
+
+  // A newer coverage run may have started.
+  if (state.coverageRunId !== runId) {
+    return;
+  }
+
+  // HARP takeover route is running.
+  if (state.coverageRunning) {
+    console.log(
+      `[${robotId}] HARP takeover is continuing.`
+    );
+    return;
+  }
+
+  // Takeover targets are still pending.
+  if (
+    Array.isArray(state.harpTakeoverTargets) &&
+    state.harpTakeoverTargets.length > 0
+  ) {
+    state.coverageRunning = false;
+    state.coveragePaused = true;
+    state.lastCommand = "STOP";
+
+    console.warn(
+      `[${robotId}] Takeover work remains. Return-home postponed.`
+    );
+    return;
+  }
+
+  // All coverage and takeover work is complete.
+  state.coverageRunning = false;
+  state.coveragePaused = false;
+  state.coverageProgress = 100;
+  state.lastCommand = "STOP";
+
+  console.log(
+    `[${robotId}] All coverage and takeover work completed.`
+  );
+
+  const returnStarted = await startReturnHome(
+    projectId,
+    robotId
+  );
+
+  if (!returnStarted?.success) {
+    console.error(
+      `[${robotId}] Could not start return-home:`,
+      returnStarted?.message
+    );
+  }
+};
+
+// =====================================================
+// PHYSICAL ROBOT COVERAGE COMPLETION
+// =====================================================
+
+const reportCoverageCompleted = async (req, res) => {
+  const robotId = getRobotId(req);
+
+  if (!robotId) {
+    return res.status(400).json({
+      success: false,
+      message: "robotId must be R1 or R2.",
+    });
+  }
+
+  const { projectId } = req.body;
+
+  if (!projectId) {
+    return res.status(400).json({
+      success: false,
+      message: "projectId is required.",
+    });
+  }
+
+  const state = getRobotState(robotId);
+
+  try {
+    if (
+      state.returnHomeActive ||
+      state.returnHomeWaitingForReplan
+    ) {
+      return res.json({
+        success: true,
+        message: `${robotId} is already returning home.`,
+      });
+    }
+
+    // Ask the ESP32 to retry if another completion operation
+    // is currently running.
+    if (state.completionHandling) {
+      return res.status(503).json({
+        success: false,
+        message: "Completion is still being processed. Retry shortly.",
+      });
+    }
+
+    state.completionHandling = true;
+    state.coverageRunning = false;
+    state.coveragePaused = false;
+    state.lastCommand = "STOP";
+
+    const runId = state.coverageRunId;
+
+    await finishCoverageOrContinueHarp(
+      projectId,
+      robotId,
+      runId
+    );
+
+    // HARP takeover is running successfully.
+    if (state.coverageRunning) {
+      return res.json({
+        success: true,
+        robotId,
+        message: "HARP takeover is continuing.",
+        coverageRunning: true,
+      });
+    }
+
+    // Return-home has successfully started.
+    if (state.returnHomeActive) {
+      return res.json({
+        success: true,
+        robotId,
+        message: "Coverage completed. Return-home started.",
+        returnHomeActive: true,
+      });
+    }
+
+    // Neither takeover nor return-home started.
+    // Return a failure so the ESP32 retries.
+    return res.status(503).json({
+      success: false,
+      robotId,
+      message:
+        state.returnHomeError ||
+        "Takeover or return-home could not start. Retrying is required.",
+    });
+
+  } catch (error) {
+    console.error(
+      `[${robotId}] Coverage completion error:`,
+      error
+    );
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to process coverage completion.",
+      error: error.message,
+    });
+
+  } finally {
+    state.completionHandling = false;
+  }
+};
+
+
+// =====================================================
+// PHYSICAL ROBOT RETURN-HOME COMPLETION
+// =====================================================
+
+const reportReturnHomeCompleted = async (req, res) => {
+  const robotId = getRobotId(req);
+
+  if (!robotId) {
+    return res.status(400).json({
+      success: false,
+      message: "robotId must be R1 or R2.",
+    });
+  }
+
+  const { projectId, robotPosition } = req.body;
+
+  if (!projectId || !Array.isArray(robotPosition) ||
+      robotPosition.length !== 2) {
+    return res.status(400).json({
+      success: false,
+      message: "projectId and robotPosition [row, col] are required.",
+    });
+  }
+
+  const state = getRobotState(robotId);
+
+  try {
+    const project = await Project.findById(projectId);
+
+    if (!project) {
+      return res.status(404).json({
+        success: false,
+        message: "Project not found.",
+      });
+    }
+
+    const home = project.robotStartPositions?.[robotId];
+
+    if (!Array.isArray(home) || home.length !== 2) {
+      return res.status(400).json({
+        success: false,
+        message: `Home position for ${robotId} has not been saved.`,
+      });
+    }
+
+    const row = Number(robotPosition[0]);
+    const col = Number(robotPosition[1]);
+
+    if (
+      !Number.isInteger(row) ||
+      !Number.isInteger(col) ||
+      row !== home[0] ||
+      col !== home[1]
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Reported position does not match the saved home position.",
+        expectedHome: home,
+        reportedPosition: [row, col],
+      });
+    }
+
+    // Save the confirmed home position.
+    const heading = getProjectRobotHeading(project, robotId);
+
+    saveRobotPosition(
+      project,
+      robotId,
+      [row, col],
+      heading
+    );
+
+    await project.save();
+
+    // Mark this robot's mission as complete.
+    state.returnHomeActive = false;
+    state.returnHomeWaitingForReplan = false;
+    state.returnHomeCurrentPosition = [row, col];
+    state.returnHomeCurrentIndex = state.returnHomePath.length;
+    state.returnedHome = true;
+    state.missionComplete = true;
+    state.lastCommand = "STOP";
+    state.coverageRunning = false;
+    state.coveragePaused = false;
+    state.returnHomeError = null;
+
+    if (state.returnHomeTimer) {
+      clearTimeout(state.returnHomeTimer);
+      state.returnHomeTimer = null;
+    }
+
+    return res.json({
+      success: true,
+      robotId,
+      message: `${robotId} has reached its home position. Mission completed.`,
+      homePosition: [row, col],
+      missionComplete: true,
+    });
+  } catch (error) {
+    console.error(
+      `[${robotId}] Return-home completion error:`,
+      error
+    );
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to confirm return-home completion.",
+      error: error.message,
+    });
+  }
+};
 
 // =====================================================
 // EXPORT
@@ -2346,6 +3008,9 @@ module.exports = {
   resetCoverage,
   getCoverageStatus,
    handleHarpFailure,
+   startReturnHome,
+   reportCoverageCompleted,
+reportReturnHomeCompleted,
    replanHarpTakeover
 };
 

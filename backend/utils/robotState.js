@@ -1,36 +1,62 @@
 
 const createRobotState = () => ({
+  // =========================================
+  // CONNECTION AND COMMAND STATUS
+  // =========================================
   connected: false,
   mode: "Simulation",
   lastCommand: "STOP",
 
-  // Coverage state
+  // =========================================
+  // COVERAGE STATE
+  // =========================================
   coverageRunning: false,
   coveragePaused: false,
   coverageWaitingForReplan: false,
-  coverageProgress: 0,
 
-  // Coverage paths and cells
+  coverageProgress: 0,
   coveragePath: [],
   coverageVisited: [],
   coverageTargets: [],
   harpTakeoverTargets: [],
+
   coverageCurrentPosition: null,
   coverageCurrentIndex: 0,
   coverageTotalCells: 0,
-
-  // Prevent callbacks from older runs
   coverageRunId: 0,
-
-  // Independent simulation timer
   coverageTimer: null,
+
+  // =========================================
+  // RETURN-HOME STATE
+  // =========================================
+  returnHomeActive: false,
+  returnHomePath: [],
+  returnHomeCurrentIndex: 0,
+  returnHomeWaitingForReplan: false,
+
+  // True only after the robot reaches its own
+  // original starting cell.
+  returnedHome: false,
+
+  // Prevent duplicate completion handling.
+  completionHandling: false,
+
+  // Records whether the entire mission is complete.
+  missionComplete: false,
+
+  // Stores a reason if the home route cannot be found.
+  returnHomeError: null,
+
+  // Separate timer and run ID for return movement.
+  returnHomeTimer: null,
+  returnHomeRunId: 0,
+
+  returnHomeCurrentPosition: null,
 });
 
-// Keep the original single-robot state temporarily.
-// Existing controllers still depend on these fields.
 const robotStatus = createRobotState();
 
-// New independent states for the two robots.
+// Maintain completely independent state for R1 and R2.
 robotStatus.robots = {
   R1: createRobotState(),
   R2: createRobotState(),

@@ -1,3 +1,4 @@
+
 const Project = require("../models/Project");
 const aStar = require("../utils/astar");
 const { explainPath } = require("../utils/gemini");
@@ -145,6 +146,116 @@ const getPath = async (req, res) => {
     }
 
     // =================================================
+    // IDENTIFY HIGH / CRITICAL HAZARD CELLS
+    // =================================================
+    //
+    // HIGH and CRITICAL hazards are treated as blocked.
+    //
+    // LOW and MEDIUM hazards remain traversable.
+    //
+    // CLEARED hazards are ignored.
+    //
+    // Hazard position format:
+    // [row, col]
+    // =================================================
+
+    const hazardBlockedCells = [];
+
+    if (
+      Array.isArray(project.hazards)
+    ) {
+
+      for (
+        const hazard of project.hazards
+      ) {
+
+        if (!hazard) {
+          continue;
+        }
+
+        const severity =
+          String(hazard.severity ?? "")
+            .trim()
+            .toUpperCase();
+
+        const status =
+          String(hazard.status ?? "ACTIVE")
+            .trim()
+            .toUpperCase();
+
+        // Only HIGH and CRITICAL hazards are blocked.
+        if (
+          severity !== "HIGH" &&
+          severity !== "CRITICAL"
+        ) {
+          continue;
+        }
+
+        // Ignore cleared hazards.
+        if (
+          status === "CLEARED"
+        ) {
+          continue;
+        }
+
+        const position =
+          hazard.position;
+
+        if (
+          !Array.isArray(position) ||
+          position.length !== 2
+        ) {
+          continue;
+        }
+
+        const row =
+          Number(position[0]);
+
+        const col =
+          Number(position[1]);
+
+        if (
+          Number.isInteger(row) &&
+          Number.isInteger(col) &&
+          row >= 0 &&
+          col >= 0 &&
+          row < normalizedGrid.length &&
+          col < normalizedGrid[0].length
+        ) {
+
+          hazardBlockedCells.push([
+            row,
+            col,
+          ]);
+
+        }
+
+      }
+
+    }
+
+    // =================================================
+    // CREATE HAZARD LOOKUP SET
+    // =================================================
+
+    const hazardBlockedSet =
+      new Set(
+        hazardBlockedCells.map(
+          ([row, col]) =>
+            `${row},${col}`
+        )
+      );
+
+    const isHazardBlocked =
+      (position) => {
+
+        return hazardBlockedSet.has(
+          `${position[0]},${position[1]}`
+        );
+
+      };
+
+    // =================================================
     // NORMALISE START / END
     // =================================================
 
@@ -236,6 +347,35 @@ const getPath = async (req, res) => {
     }
 
     // =================================================
+    // DO NOT ALLOW START / END ON HIGH OR CRITICAL
+    // HAZARDS
+    // =================================================
+
+    if (
+      isHazardBlocked(normalizedStart)
+    ) {
+
+      return res.status(400).json({
+        success: false,
+        message:
+          "Point A cannot be placed on an active HIGH or CRITICAL hazard.",
+      });
+
+    }
+
+    if (
+      isHazardBlocked(normalizedEnd)
+    ) {
+
+      return res.status(400).json({
+        success: false,
+        message:
+          "Point B cannot be placed on an active HIGH or CRITICAL hazard.",
+      });
+
+    }
+
+    // =================================================
     // DEBUG INFORMATION
     // =================================================
 
@@ -270,18 +410,36 @@ const getPath = async (req, res) => {
     );
 
     console.log(
+      "HIGH / CRITICAL hazard cells:",
+      hazardBlockedCells.length
+    );
+
+    console.log(
+      "Blocked hazard positions:",
+      hazardBlockedCells
+    );
+
+    console.log(
       "========================================"
     );
 
     // =================================================
     // RUN A*
     // =================================================
+    //
+    // A* now avoids:
+    // 1. Physical obstacles in the grid.
+    // 2. Obstacles stored in project.obstacles.
+    // 3. Active HIGH hazard cells.
+    // 4. Active CRITICAL hazard cells.
+    // =================================================
 
     const result =
       aStar(
         normalizedGrid,
         normalizedStart,
-        normalizedEnd
+        normalizedEnd,
+        hazardBlockedCells
       );
 
     // =================================================
@@ -302,7 +460,7 @@ const getPath = async (req, res) => {
           result.visited || [],
 
         explanation:
-          "No safe rescue path exists between Point A and Point B.",
+          "No safe rescue path exists between Point A and Point B without crossing physical obstacles or active HIGH/CRITICAL hazard cells.",
       });
 
     }
@@ -311,7 +469,8 @@ const getPath = async (req, res) => {
     // FINAL SAFETY CHECK
     // =================================================
     //
-    // Never return a path containing an obstacle.
+    // Never return a path containing an obstacle
+    // or a blocked hazard cell.
     // =================================================
 
     const invalidPathCell =
@@ -324,9 +483,15 @@ const getPath = async (req, res) => {
           const col =
             Number(cell[1]);
 
+          const position = [
+            row,
+            col,
+          ];
+
           return (
-            !isInside([row, col]) ||
-            normalizedGrid[row][col] === 1
+            !isInside(position) ||
+            normalizedGrid[row][col] === 1 ||
+            isHazardBlocked(position)
           );
 
         }
@@ -344,7 +509,7 @@ const getPath = async (req, res) => {
         success: false,
 
         message:
-          "Generated rescue path contains an obstacle. Path rejected.",
+          "Generated rescue path contains an obstacle or HIGH/CRITICAL hazard. Path rejected.",
 
       });
 

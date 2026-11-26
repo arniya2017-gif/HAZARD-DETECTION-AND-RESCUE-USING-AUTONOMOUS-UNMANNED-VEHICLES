@@ -94,6 +94,21 @@ const projectSchema = new mongoose.Schema({
   },
 
   // =================================================
+  // ORIGINAL STARTING POSITIONS — HOME CELLS
+  // =================================================
+
+  robotStartPositions: {
+    R1: {
+      type: Array,
+      default: [],
+    },
+    R2: {
+      type: Array,
+      default: [],
+    },
+  },
+
+  // =================================================
   // INDIVIDUAL ROBOT HEADINGS
   // =================================================
 
@@ -110,7 +125,6 @@ const projectSchema = new mongoose.Schema({
     },
   },
 
-  
   // =================================================
   // LATEST SENSOR DATA
   // =================================================
@@ -134,7 +148,7 @@ const projectSchema = new mongoose.Schema({
     },
   },
 
-    // =================================================
+  // =================================================
   // SENSOR READINGS RECORDED AT EACH MAP CELL
   // =================================================
 
@@ -236,4 +250,3 @@ const projectSchema = new mongoose.Schema({
 });
 
 module.exports = mongoose.model("Project", projectSchema);
-

@@ -1,30 +1,6 @@
 // =====================================================
 // COVERAGE PATH GENERATION
 // =====================================================
-//
-// Optimised obstacle-aware coverage.
-//
-// NORMAL COVERAGE
-// ---------------
-// 1. Sweep the map row-by-row in a serpentine pattern.
-// 2. Avoid obstacles completely.
-// 3. Use shortest-path connectors when required.
-// 4. Cover every reachable free cell.
-//
-// ADAPTIVE COVERAGE
-// -----------------
-// 1. Start from the robot's CURRENT position.
-// 2. Preserve the current sweep direction.
-// 3. Continue the current row whenever possible.
-// 4. Move systematically to the next uncovered row/segment.
-// 5. Previously visited cells may be used for travelling.
-// 6. Previously visited cells are NOT counted as new targets.
-// 7. Newly detected obstacles are never entered.
-// 8. BFS is used only for safe movement between segments.
-//
-// =====================================================
-
-
 // =====================================================
 // CHECK WHETHER A CELL IS INSIDE THE GRID
 // =====================================================
@@ -2127,30 +2103,6 @@ const generateCoveragePath = (
   };
 
 };
-
-
-// =====================================================
-// ADAPTIVE COVERAGE GENERATION
-// =====================================================
-//
-// Used when a new obstacle is detected.
-//
-// This version uses a dedicated adaptive sweep planner.
-//
-// IMPORTANT:
-// Previously visited cells:
-//
-//     CAN be used for travelling.
-//
-// Previously visited cells:
-//
-//     DO NOT count as new targets.
-//
-// New obstacles:
-//
-//     CAN NEVER appear in the path.
-//
-// =====================================================
 
 const generateAdaptiveCoveragePath = (
   grid,

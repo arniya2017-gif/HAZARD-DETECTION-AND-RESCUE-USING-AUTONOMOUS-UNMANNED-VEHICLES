@@ -1,6 +1,9 @@
 const Project = require("../models/Project");
 const robotStatus = require("../utils/robotState");
 const {
+  findReturnHomePath,
+} = require("../utils/returnHome");
+const {
   generateAdaptiveCoveragePath,
 } = require("../utils/coverage");
 // =====================================================
@@ -539,6 +542,94 @@ const reportObstacle = async (req, res) => {
     project.markModified("obstacles");
 
     let adaptiveCoverage = null;
+
+    // =====================================================
+// RETURN-HOME OBSTACLE HANDLING
+// =====================================================
+
+if (state.returnHomeActive) {
+  state.returnHomeWaitingForReplan = true;
+  state.lastCommand = "STOP";
+
+  const homePosition =
+    project.robotStartPositions?.[robotId];
+
+  if (
+    !Array.isArray(homePosition) ||
+    homePosition.length !== 2
+  ) {
+    await project.save();
+
+    state.returnHomeActive = false;
+    state.returnHomeWaitingForReplan = false;
+    state.returnHomeError = "Original home position is unavailable.";
+
+    return res.status(200).json({
+      success: true,
+      robotId,
+      message: "Obstacle recorded, but the robot's home position is unavailable.",
+      obstacle: [obstacleRow, obstacleCol],
+      robotPosition: [row, col],
+      robotStopped: true,
+      returnHome: null,
+    });
+  }
+
+  const returnGrid = project.grid.map((gridRow) =>
+    gridRow.map((cell) => Number(cell))
+  );
+
+  // The robot's current cell is a valid starting point,
+  // even if the obstacle report concerns that cell.
+  returnGrid[row][col] = 0;
+
+  const returnPath = findReturnHomePath(
+    returnGrid,
+    [row, col],
+    homePosition
+  );
+
+  await project.save();
+
+  if (!returnPath.length) {
+    state.returnHomeActive = false;
+    state.returnHomeWaitingForReplan = false;
+    state.returnHomePath = [];
+    state.returnHomeError =
+      "No safe route to the original home position was found.";
+    state.lastCommand = "STOP";
+
+    return res.status(200).json({
+      success: true,
+      robotId,
+      message: "Obstacle recorded, but no safe return-home route was found. Robot remains stopped.",
+      obstacle: [obstacleRow, obstacleCol],
+      robotPosition: [row, col],
+      robotStopped: true,
+      returnHome: null,
+    });
+  }
+
+  state.returnHomePath = returnPath;
+  state.returnHomeCurrentIndex = 0;
+  state.returnHomeWaitingForReplan = true;
+  state.returnHomeError = null;
+
+  return res.json({
+    success: true,
+    robotId,
+    message: "Obstacle recorded. A new return-home route is ready.",
+    obstacle: [obstacleRow, obstacleCol],
+    robotPosition: [row, col],
+    robotStopped: true,
+    returnHome: {
+      path: returnPath,
+      pathLength: returnPath.length,
+      start: [row, col],
+      destination: homePosition,
+    },
+  });
+}
 
     if (state.coverageRunning || state.coverageWaitingForReplan) {
       // Keep the robot in a waiting state while a replacement path
